@@ -13,6 +13,7 @@ import { useQueryClient } from "@tanstack/react-query";
 import { clearQualityCache } from "@/lib/quality-cache";
 import { supabase } from "@/integrations/supabase/client";
 import { shouldSyncProfileForAuthEvent } from "@/lib/auth-events";
+import { quarkUserQueryKey } from "@/services/quark-queries";
 import type { Profile, Sector } from "@/lib/types";
 
 interface AuthValue {
@@ -32,7 +33,7 @@ const AuthContext = createContext<AuthValue | undefined>(undefined);
 export function AuthProvider({ children }: { children: ReactNode }) {
   const queryClient = useQueryClient();
   const cacheUser = useRef<string | undefined>(undefined);
-  const clearPrivateQuality = useCallback(
+  const clearPrivateCaches = useCallback(
     (userId: string | undefined) => {
       if (!userId) return;
       // Revoke pending writes immediately; in-flight reads are aborted before removing RAM data.
@@ -44,6 +45,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       void queryClient.cancelQueries({ queryKey: ["sla-warranty", userId] }).then(() => {
         queryClient.removeQueries({ queryKey: ["sla-warranty", userId] });
       });
+      queryClient.removeQueries({ queryKey: quarkUserQueryKey(userId) });
     },
     [queryClient],
   );
@@ -114,7 +116,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       if (!active) return;
       const nextUser = newSession?.user.id;
       if (cacheUser.current && cacheUser.current !== nextUser) {
-        clearPrivateQuality(cacheUser.current);
+        clearPrivateCaches(cacheUser.current);
         setProfile(null);
         setSector(null);
       }
@@ -152,7 +154,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       active = false;
       sub.subscription.unsubscribe();
     };
-  }, [syncProfile, clearPrivateQuality]);
+  }, [syncProfile, clearPrivateCaches]);
 
   const refresh = useCallback(async () => {
     const { data } = await supabase.auth.getUser();
@@ -160,14 +162,14 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   }, [syncProfile]);
 
   const signOut = useCallback(async () => {
-    clearPrivateQuality(cacheUser.current);
+    clearPrivateCaches(cacheUser.current);
     await supabase.auth.signOut();
     setProfile(null);
     setSector(null);
     setSession(null);
     loadedProfileUserId.current = null;
     profileRequest.current = null;
-  }, [clearPrivateQuality]);
+  }, [clearPrivateCaches]);
 
   const value = useMemo<AuthValue>(
     () => ({

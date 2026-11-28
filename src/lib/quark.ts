@@ -16,9 +16,17 @@ export interface QuarkOccurrence {
   key: string;
   person: QuarkPersonView;
   date: string;
-  type: "absence" | "incomplete" | "short-break" | "late" | "extra";
+  type:
+    | "full-absence"
+    | "partial-absence"
+    | "reported-absence"
+    | "incomplete"
+    | "short-break"
+    | "late"
+    | "extra";
   label: string;
   detail: string;
+  explanation?: string;
 }
 
 export interface ClosingPeriod {
@@ -102,13 +110,46 @@ export function buildOccurrences(
       (a.punch_time ?? "").localeCompare(b.punch_time ?? ""),
     );
     if (day.absence_minutes > 0) {
+      const recordedPunches = dayPunches.filter(
+        (punch) => punch.is_active && timeMinutes(punch.punch_time) !== null,
+      ).length;
+      const absenceCoversDay =
+        day.scheduled_minutes > 0 && day.absence_minutes >= day.scheduled_minutes;
+      // Missing punches alone are not proof of a full-day absence.
+      const fullAbsence =
+        absenceCoversDay &&
+        !day.is_day_off &&
+        !dayPunches.length &&
+        day.worked_minutes === 0 &&
+        day.excused_absence_minutes === 0 &&
+        day.unexcused_absence_minutes >= day.scheduled_minutes;
+      const partialAbsence =
+        !absenceCoversDay && !day.is_day_off && (recordedPunches > 0 || day.worked_minutes > 0);
+      const presence = recordedPunches
+        ? `${recordedPunches} ${recordedPunches === 1 ? "batida registrada" : "batidas registradas"} no dia.`
+        : day.worked_minutes > 0
+          ? "Há horas trabalhadas no resumo do Quark."
+          : "";
       occurrences.push({
         key: `${base}:absence`,
         person,
         date: day.work_date,
-        type: "absence",
-        label: "Ausência",
-        detail: formatMinutes(day.absence_minutes),
+        type: fullAbsence
+          ? "full-absence"
+          : partialAbsence
+            ? "partial-absence"
+            : "reported-absence",
+        label: fullAbsence
+          ? "Falta no dia"
+          : partialAbsence
+            ? "Ausência parcial"
+            : "Ausência a conferir",
+        detail: `${formatMinutes(day.absence_minutes)} de ausência`,
+        explanation: fullAbsence
+          ? "Sem batidas. O Quark apontou falta na jornada inteira."
+          : partialAbsence
+            ? presence
+            : [presence, "Os dados não confirmam falta no dia todo."].filter(Boolean).join(" "),
       });
     }
     if (day.late_minutes > 0) {

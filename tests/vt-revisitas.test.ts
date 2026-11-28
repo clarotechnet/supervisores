@@ -10,6 +10,7 @@ import {
   prepareVtOrderImport,
   VT_SHEET_RULES,
   vtDate,
+  vtDefaultPaymentRules,
   vtFilterOrderDetails,
   vtOrderKey,
   vtOrderMatchesCategory,
@@ -157,6 +158,32 @@ describe("Revisitas VT", () => {
     expect(vtTeamPayments(team, [], entries, VT_SHEET_RULES)).toMatchObject([
       { login: "Z1", attendanceIssue: "incomplete", total: null },
     ]);
+  });
+
+  it("dá os R$ 200 somente a Natal/Parnamirim e mantém os horários de Fortaleza na conferência", () => {
+    const calc = (city: "fortaleza" | "natal", productive: number, entrySeconds: number) => {
+      const cityName = city === "fortaleza" ? "Fortaleza" : "Parnamirim";
+      const rows = classifyVtOrders(
+        Array.from({ length: productive }, (_, i) =>
+          order(`OS-${i}`, "2026-11-01", 517, `C-${i}`, { municipality: cityName.toUpperCase() }),
+        ),
+      );
+      const team = vtTeamScope(rows, [registered("Z1", "Técnico 1", cityName)], city);
+      const days = [loginAttendance("Técnico 1", "Z1", 25)];
+      const entries = [loginAttendance("Técnico 1", "Z1", entrySeconds)];
+      return vtTeamPayments(team, days, entries, VT_SHEET_RULES)[0];
+    };
+    expect(vtDefaultPaymentRules("fortaleza").bonusCents).toBe(0);
+    expect(calc("fortaleza", 140, 29700)).toMatchObject({
+      productive: 140,
+      entry: 29700,
+      bonus: 0,
+      total: 30000,
+    });
+    expect(calc("fortaleza", 140, 29701)).toMatchObject({ entry: 29701, bonus: 0, total: 30000 });
+    expect(calc("natal", 140, 29700)).toMatchObject({ bonus: 20000, total: 50000 });
+    expect(calc("natal", 139, 29700)).toMatchObject({ bonus: 0, total: 30000 });
+    expect(calc("natal", 140, 29701)).toMatchObject({ bonus: 0, total: 30000 });
   });
 
   it("não vincula homônimo da Adesão e só confirma grafia para o login VT correspondente", () => {
@@ -823,12 +850,18 @@ describe("Revisitas VT", () => {
     const attendance = (value: number) => [
       { id: "NOME:TECNICO 1", technician: "Técnico 1", login: "", value },
     ];
-    expect(vtPayments(rows, [], [], VT_SHEET_RULES)[0]).toMatchObject({ total: null });
+    expect(vtPayments(rows, [], [], VT_SHEET_RULES, "natal")[0]).toMatchObject({ total: null });
     expect(
-      vtPayments(rows, attendance(30), attendance(29700), {
-        ...VT_SHEET_RULES,
-        bonusOrders: 10,
-      })[0],
+      vtPayments(
+        rows,
+        attendance(30),
+        attendance(29700),
+        {
+          ...VT_SHEET_RULES,
+          bonusOrders: 10,
+        },
+        "natal",
+      )[0],
     ).toMatchObject({
       productive: 10,
       revisits: 5,
@@ -838,7 +871,13 @@ describe("Revisitas VT", () => {
       total: 40000,
     });
     expect(
-      vtPayments(rows, attendance(1), attendance(29701), { ...VT_SHEET_RULES, bonusOrders: 10 })[0],
+      vtPayments(
+        rows,
+        attendance(1),
+        attendance(29701),
+        { ...VT_SHEET_RULES, bonusOrders: 10 },
+        "natal",
+      )[0],
     ).toMatchObject({ base: 1200, discount: 10000, bonus: 0, total: 0 });
   });
 
@@ -855,7 +894,7 @@ describe("Revisitas VT", () => {
       loginAttendance("Z1", "Z1", 28800),
       { id: "NOME:LIA DA SILVA ALVES", technician: "Lia da Silva Alves", login: "", value: 29700 },
     ];
-    expect(vtPayments(rows, days, entries, VT_SHEET_RULES)).toMatchObject([
+    expect(vtPayments(rows, days, entries, VT_SHEET_RULES, "fortaleza")).toMatchObject([
       {
         technician: "João Ribeiro",
         days: 23,
@@ -877,7 +916,7 @@ describe("Revisitas VT", () => {
       loginAttendance("Lia Sousa Silva", "Z2", 25),
     ];
     const entries = days.map((row) => ({ ...row, value: 28800 }));
-    expect(vtPayments(rows, days, entries, VT_SHEET_RULES)).toMatchObject([
+    expect(vtPayments(rows, days, entries, VT_SHEET_RULES, "fortaleza")).toMatchObject([
       { attendanceIssue: "suggested", days: 20, entry: 28800, base: null, total: null },
       { attendanceIssue: "suggested", days: 25, entry: 28800, base: null, total: null },
     ]);
@@ -885,9 +924,9 @@ describe("Revisitas VT", () => {
       ["BIA LOPES", "LOGIN:Z1"],
       ["LIA SOUZA", "LOGIN:Z2"],
     ]);
-    expect(vtPayments(rows, days, entries, VT_SHEET_RULES, links).map((r) => r.total)).toEqual([
-      24000, 30000,
-    ]);
+    expect(
+      vtPayments(rows, days, entries, VT_SHEET_RULES, "fortaleza", links).map((r) => r.total),
+    ).toEqual([24000, 30000]);
   });
 
   it("não escolhe homônimos, não mistura logins e não paga dois nomes pelo mesmo cadastro", () => {
@@ -897,25 +936,32 @@ describe("Revisitas VT", () => {
     const dayA = loginAttendance("João da Silva Lima", "Z1", 20);
     const entryB = loginAttendance("João da Silva Lima", "Z2", 28800);
     const entryA = { ...dayA, value: 28800 };
-    expect(vtPayments(rows, [dayA], [entryB], VT_SHEET_RULES)[0]).toMatchObject({
+    expect(vtPayments(rows, [dayA], [entryB], VT_SHEET_RULES, "fortaleza")[0]).toMatchObject({
       attendanceIssue: "ambiguous",
       days: null,
       entry: null,
       total: null,
     });
     expect(
-      vtPayments(rows, [dayA], [entryB], VT_SHEET_RULES, new Map([["JOAO LIMA", "LOGIN:Z1"]]))[0],
+      vtPayments(
+        rows,
+        [dayA],
+        [entryB],
+        VT_SHEET_RULES,
+        "fortaleza",
+        new Map([["JOAO LIMA", "LOGIN:Z1"]]),
+      )[0],
     ).toMatchObject({ attendanceIssue: "incomplete", days: 20, entry: null, total: null });
     const duplicate = classifyVtOrders([
       ...rows,
       order("2", "2026-11-01", 517, "C2", { technician: "Z1" }),
     ]);
-    expect(vtPayments(duplicate, [dayA], [entryA], VT_SHEET_RULES)).toMatchObject([
+    expect(vtPayments(duplicate, [dayA], [entryA], VT_SHEET_RULES, "fortaleza")).toMatchObject([
       { attendanceIssue: "duplicate", total: null },
       { attendanceIssue: "duplicate", total: null },
     ]);
     expect(
-      vtPayments(rows, [dayA, { ...dayA, value: 4 }], [entryA], VT_SHEET_RULES)[0],
+      vtPayments(rows, [dayA, { ...dayA, value: 4 }], [entryA], VT_SHEET_RULES, "fortaleza")[0],
     ).toMatchObject({ attendanceIssue: "incomplete", days: null, entry: 28800, total: null });
   });
 });
@@ -1006,6 +1052,7 @@ it.skipIf(!attendanceSamples)(
         days as VtAttendance[],
         entries as VtAttendance[],
         VT_SHEET_RULES,
+        "fortaleza",
         links,
       );
     const payments = calc();

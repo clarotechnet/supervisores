@@ -10,28 +10,39 @@ import type {
 
 const PAGE_SIZE = 1000;
 
-export async function fetchQuarkPeople(): Promise<QuarkPerson[]> {
+export async function fetchQuarkPeople(signal: AbortSignal): Promise<QuarkPerson[]> {
   const { data, error } = await supabase
     .from("quark_people")
     .select("*")
-    .order("full_name", { ascending: true });
+    .order("full_name", { ascending: true })
+    .abortSignal(signal);
   if (error) throw error;
   return data ?? [];
 }
 
-export async function fetchQuarkDirectories(): Promise<QuarkDirectory[]> {
-  const { data, error } = await supabase.from("quark_people_directory").select("*");
+export async function fetchQuarkDirectories(signal: AbortSignal): Promise<QuarkDirectory[]> {
+  const { data, error } = await supabase
+    .from("quark_people_directory")
+    .select("*")
+    .abortSignal(signal);
   if (error) throw error;
   return data ?? [];
 }
 
-export async function fetchQuarkHomes(): Promise<QuarkHome[]> {
-  const { data, error } = await supabase.from("quark_home_locations").select("*");
+export async function fetchQuarkHomes(signal: AbortSignal): Promise<QuarkHome[]> {
+  const { data, error } = await supabase
+    .from("quark_home_locations")
+    .select("*")
+    .abortSignal(signal);
   if (error) throw error;
   return data ?? [];
 }
 
-export async function fetchQuarkDays(startDate: string, endDate: string): Promise<QuarkDay[]> {
+export async function fetchQuarkDays(
+  startDate: string,
+  endDate: string,
+  signal: AbortSignal,
+): Promise<QuarkDay[]> {
   const rows: QuarkDay[] = [];
   for (let from = 0; ; from += PAGE_SIZE) {
     const { data, error } = await supabase
@@ -42,7 +53,8 @@ export async function fetchQuarkDays(startDate: string, endDate: string): Promis
       .order("work_date", { ascending: false })
       .order("unit_id", { ascending: true })
       .order("collaborator_id", { ascending: true })
-      .range(from, from + PAGE_SIZE - 1);
+      .range(from, from + PAGE_SIZE - 1)
+      .abortSignal(signal);
     if (error) throw error;
     rows.push(...(data ?? []));
     if (!data || data.length < PAGE_SIZE) break;
@@ -50,7 +62,11 @@ export async function fetchQuarkDays(startDate: string, endDate: string): Promis
   return rows;
 }
 
-export async function fetchQuarkPunches(startDate: string, endDate: string): Promise<QuarkPunch[]> {
+export async function fetchQuarkPunches(
+  startDate: string,
+  endDate: string,
+  signal: AbortSignal,
+): Promise<QuarkPunch[]> {
   const rows: QuarkPunch[] = [];
   for (let from = 0; ; from += PAGE_SIZE) {
     const { data, error } = await supabase
@@ -60,7 +76,8 @@ export async function fetchQuarkPunches(startDate: string, endDate: string): Pro
       .lte("work_date", endDate)
       .order("work_date", { ascending: false })
       .order("punch_time", { ascending: false })
-      .range(from, from + PAGE_SIZE - 1);
+      .range(from, from + PAGE_SIZE - 1)
+      .abortSignal(signal);
     if (error) throw error;
     rows.push(...(data ?? []));
     if (!data || data.length < PAGE_SIZE) break;
@@ -93,12 +110,13 @@ export async function fetchQuarkPunchesForPerson(
   return rows;
 }
 
-export async function fetchLastQuarkSync(): Promise<QuarkSyncRun | null> {
+export async function fetchLastQuarkSync(signal: AbortSignal): Promise<QuarkSyncRun | null> {
   const { data, error } = await supabase
     .from("quark_sync_runs")
     .select("*")
     .order("started_at", { ascending: false })
     .limit(1)
+    .abortSignal(signal)
     .maybeSingle();
   if (error) throw error;
   return data;

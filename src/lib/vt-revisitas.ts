@@ -63,6 +63,16 @@ export const VT_SHEET_RULES: VtRules = {
   exception: "",
   exceptionLimit: 11 * 3600 + 15 * 60,
 };
+const VT_FORTALEZA_RULES: VtRules = { ...VT_SHEET_RULES, bonusCents: 0 };
+
+export function vtHasPaymentBonus(city: VtCity) {
+  return city === "natal";
+}
+
+export function vtDefaultPaymentRules(city: VtCity) {
+  return vtHasPaymentBonus(city) ? VT_SHEET_RULES : VT_FORTALEZA_RULES;
+}
+
 export interface VtPayment {
   technician: string;
   login?: string;
@@ -837,7 +847,7 @@ export function vtTeamScope(
         : [];
     });
   }
-  return { rows, members, pending, confirmed, attendance };
+  return { city, rows, members, pending, confirmed, attendance };
 }
 
 function attendanceRow(rows: VtAttendance[]) {
@@ -847,6 +857,7 @@ function attendanceRow(rows: VtAttendance[]) {
 function calculateVtPayment(
   a: Pick<VtPayment, "productive" | "revisits"> & { name: string },
   rules: VtRules,
+  city: VtCity,
   profile?: AttendanceProfile,
   attendanceIssue?: VtPayment["attendanceIssue"],
 ): VtPayment {
@@ -866,8 +877,9 @@ function calculateVtPayment(
     rules.exception && [nameKey(a.name), profile?.login].includes(nameKey(rules.exception))
       ? rules.exceptionLimit
       : rules.entryLimit;
-  const bonus =
-    entry === null || attendanceIssue
+  const bonus = !vtHasPaymentBonus(city)
+    ? 0
+    : entry === null || attendanceIssue
       ? null
       : a.productive >= rules.bonusOrders && entry <= entryLimit
         ? rules.bonusCents
@@ -883,7 +895,7 @@ function calculateVtPayment(
     base,
     discount,
     bonus,
-    total: base === null || bonus === null ? null : Math.max(0, base - discount) + bonus,
+    total: base === null || pending ? null : Math.max(0, base - discount) + (bonus ?? 0),
     ...(profile && {
       attendance: {
         name: profile.name,
@@ -920,6 +932,7 @@ export function vtTeamPayments(
         ...calculateVtPayment(
           { ...summary, name },
           rules,
+          team.city,
           { ...member, days: attendance?.days ?? [], entries: attendance?.entries ?? [] },
           needsConfirmation ? "suggested" : undefined,
         ),
@@ -934,6 +947,7 @@ export function vtPayments(
   days: VtAttendance[],
   entries: VtAttendance[],
   rules: VtRules,
+  city: VtCity,
   confirmedLinks?: ReadonlyMap<string, string>,
 ): VtPayment[] {
   const roster = vtAttendanceRoster(days, entries);
@@ -950,7 +964,7 @@ export function vtPayments(
   return matched
     .map(({ summary: a, profile, issue }) => {
       const attendanceIssue = profile && (claims.get(profile.id) ?? 0) > 1 ? "duplicate" : issue;
-      return calculateVtPayment(a, rules, profile, attendanceIssue);
+      return calculateVtPayment(a, rules, city, profile, attendanceIssue);
     })
     .sort((a, b) => a.technician.localeCompare(b.technician, "pt-BR"));
 }

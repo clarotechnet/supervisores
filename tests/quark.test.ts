@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   buildLocationSummaries,
+  buildOccurrences,
   currentClosingPeriod,
   distanceMeters,
   formatMinutes,
@@ -11,6 +12,8 @@ import {
   type QuarkPunch,
 } from "../src/lib/quark";
 import { normalizeQuarkPersonName } from "../src/lib/quark-directory-import";
+import { bankDay, bankPerson } from "./fixtures/quark-bank";
+import { locationPunches } from "./fixtures/quark-location";
 
 const person: QuarkPerson = {
   unit_id: 1,
@@ -123,5 +126,84 @@ describe("resumo de localização", () => {
     expect(summary?.outsideHome).toBe(1);
     expect(summary?.noReference).toBe(1);
     expect(summary?.punches).toBe(3);
+  });
+});
+
+describe("ausências nas Ocorrências do Quark", () => {
+  const technician = bankPerson("42", "Técnico de teste");
+  const date = "2026-11-25";
+  const workingDay = {
+    ...bankDay(technician, date, 0),
+    scheduled_minutes: 440,
+    worked_minutes: 410,
+    absence_minutes: 30,
+    unexcused_absence_minutes: 30,
+  };
+  const punches = ["08:05:00", "12:27:00", "14:24:00", "16:52:00"].map((punch_time, index) => ({
+    ...locationPunches[0]!,
+    unit_id: technician.unit_id,
+    collaborator_id: technician.collaborator_id,
+    point_id: String(index),
+    work_date: date,
+    punch_time,
+  }));
+  const absentDay = {
+    ...workingDay,
+    worked_minutes: 0,
+    absence_minutes: 440,
+    unexcused_absence_minutes: 440,
+  };
+
+  it("mostra 30 minutos como ausência parcial quando há quatro batidas no dia", () => {
+    expect(buildOccurrences([technician], [workingDay], punches)).toMatchObject([
+      {
+        type: "partial-absence",
+        label: "Ausência parcial",
+        detail: "00:30 de ausência",
+        explanation: "4 batidas registradas no dia.",
+      },
+    ]);
+  });
+
+  it("confirma falta no dia só com jornada inteira não justificada e sem batidas ou horas trabalhadas", () => {
+    const otherDayPunch = { ...punches[0]!, work_date: "2026-11-24" };
+    expect(buildOccurrences([technician], [absentDay], [otherDayPunch])).toMatchObject([
+      { type: "full-absence", label: "Falta no dia", detail: "07:20 de ausência" },
+    ]);
+  });
+
+  it("reconhece ausência parcial quando o resumo já tem horas trabalhadas", () => {
+    expect(buildOccurrences([technician], [workingDay], [])).toMatchObject([
+      { type: "partial-absence", explanation: "Há horas trabalhadas no resumo do Quark." },
+    ]);
+  });
+
+  it.each([
+    ["só há 30 minutos e nenhuma batida", { ...workingDay, worked_minutes: 0 }, []],
+    ["é dia de folga", { ...absentDay, is_day_off: true }, []],
+    ["não há jornada prevista", { ...absentDay, scheduled_minutes: 0 }, []],
+    [
+      "o tempo foi abonado",
+      { ...absentDay, excused_absence_minutes: 440, unexcused_absence_minutes: 0 },
+      [],
+    ],
+    ["as batidas contradizem o resumo de ausência integral", absentDay, punches],
+    ["só existe batida inativa", absentDay, [{ ...punches[0]!, is_active: false }]],
+  ] as const)("marca para conferência quando %s", (_, day, points) => {
+    const rows = buildOccurrences([technician], [day], [...points]);
+    expect(rows).not.toContainEqual(expect.objectContaining({ type: "full-absence" }));
+    expect(rows).toContainEqual(
+      expect.objectContaining({
+        type: "reported-absence",
+        label: "Ausência a conferir",
+        explanation: expect.stringContaining("Os dados não confirmam falta no dia todo."),
+      }),
+    );
+  });
+
+  it("não inventa ausência quando o resumo do Quark não registrou minutos", () => {
+    expect(
+      buildOccurrences([technician], [{ ...workingDay, absence_minutes: 0 }], punches),
+    ).toEqual([]);
   });
 });
