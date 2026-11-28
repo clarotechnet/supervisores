@@ -33,8 +33,9 @@ import {
   prepareVtOrderImport,
   VT_CITIES,
   VT_IMPORT_LABELS,
-  VT_SHEET_RULES,
+  vtDefaultPaymentRules,
   vtFilterOrderDetails,
+  vtHasPaymentBonus,
   vtOrderServiceOptions,
   vtSeconds,
   vtTeamPayments,
@@ -66,6 +67,7 @@ import {
 } from "@/services/vt-revisitas";
 import { VtRevisitasCharts } from "./VtRevisitasCharts";
 import { VtRevisitasOrders } from "./VtRevisitasOrders";
+import { VtPaymentClosureActions } from "./VtPaymentClosureActions";
 
 const money = new Intl.NumberFormat("pt-BR", { style: "currency", currency: "BRL" });
 const number = new Intl.NumberFormat("pt-BR");
@@ -93,6 +95,7 @@ type View = "orders" | "charts" | "days" | "entries" | "payment";
 const EMPTY_ORDERS: VtOrder[] = [];
 const EMPTY_ATTENDANCE: VtAttendance[] = [];
 const EMPTY_DIRECTORY: QualityLogin[] = [];
+const EMPTY_PAYMENTS: VtPayment[] = [];
 const attendanceNotes: Record<NonNullable<VtPayment["attendanceIssue"]>, string> = {
   unmatched: "Sem vínculo com os arquivos importados.",
   ambiguous: "Mais de um técnico corresponde a este nome.",
@@ -165,7 +168,9 @@ export function VtRevisitas() {
   const closed = !!data?.closed_at;
   const editable = isAdmin && !closed && !busy && !isPending && !isFetching && !error;
   const scope = `${city}:${month}`;
-  const rules = data?.snapshot?.rules ?? rulesByPeriod[scope] ?? VT_SHEET_RULES;
+  const rules = data?.snapshot?.rules ?? rulesByPeriod[scope] ?? vtDefaultPaymentRules(city);
+  const hasBonus = vtHasPaymentBonus(city);
+  const showBonusColumn = hasBonus && !closed;
   const classified = useMemo(() => classifyVtOrders(orders), [orders]);
   const directoryEntries = directory.isSuccess ? directory.data : EMPTY_DIRECTORY;
   const team = useMemo(
@@ -209,8 +214,11 @@ export function VtRevisitas() {
         : teamAttendance.entries.filter((r) => !techLogin || r.login === techLogin),
   };
   const payments = useMemo(
-    () => data?.snapshot?.payments ?? vtTeamPayments(team, days, entries, rules),
-    [data?.snapshot, team, days, entries, rules],
+    () =>
+      closed
+        ? (data?.snapshot?.payments ?? EMPTY_PAYMENTS)
+        : vtTeamPayments(team, days, entries, rules),
+    [closed, data?.snapshot, team, days, entries, rules],
   );
   const visiblePayments = payments.filter((row) => {
     if (!activeTech) return true;
@@ -779,7 +787,7 @@ export function VtRevisitas() {
                   </h2>
                   <p className="mt-1 text-xs text-muted-foreground">
                     {closed
-                      ? "Histórico congelado. Os valores não são recalculados."
+                      ? "Histórico congelado. Os arquivos incluem todos os técnicos do fechamento desta cidade."
                       : "Prévia dos logins de Visita técnica cadastrados nesta cidade. O filtro de técnico só muda a visualização."}
                   </p>
                 </div>
@@ -792,6 +800,7 @@ export function VtRevisitas() {
                     Fechar período
                   </Button>
                 )}
+                {closed && data && <VtPaymentClosureActions period={data} />}
               </div>
               {closed && data?.closed_at && (
                 <p className="mt-2 text-xs">
@@ -829,6 +838,12 @@ export function VtRevisitas() {
                     cidade antes de fechar. Os ajustes desta prévia são salvos no fechamento.
                   </p>
                 )}
+                {!hasBonus && !closed && (
+                  <p className="mt-2 text-xs text-muted-foreground">
+                    Fortaleza não tem bônus por produtividade ou horário. A média de entrada
+                    continua registrada para conferência.
+                  </p>
+                )}
                 <div className="mt-3 grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-5">
                   {(
                     [
@@ -840,73 +855,79 @@ export function VtRevisitas() {
                       ["bonusOrders", "O.S. mínimas para bônus", 1],
                       ["bonusCents", "Bônus (R$)", 100],
                     ] as const
-                  ).map(([key, label, scale]) => (
-                    <label key={key} className="grid gap-1 text-xs font-medium">
-                      {label}
-                      <Input
-                        type="number"
-                        min={0}
-                        max={key === "maxDays" ? 31 : 100000}
-                        step={1 / scale}
-                        value={rules[key] / scale}
-                        disabled={!editable}
-                        onChange={(e) => {
-                          const value = Number(e.target.value);
-                          if (
-                            Number.isFinite(value) &&
-                            value >= 0 &&
-                            value <= (key === "maxDays" ? 31 : 100000)
-                          )
-                            editRules(key, Math.round(value * scale));
-                        }}
-                      />
-                    </label>
-                  ))}
-                  <label className="grid gap-1 text-xs font-medium">
-                    Média de entrada até
-                    <Input
-                      type="time"
-                      value={vtTime(rules.entryLimit).slice(0, 5)}
-                      disabled={!editable}
-                      onChange={(e) => {
-                        const seconds = vtSeconds(e.target.value);
-                        if (seconds !== null) editRules("entryLimit", seconds);
-                      }}
-                    />
-                  </label>
-                  <label className="grid gap-1 text-xs font-medium">
-                    Exceção de horário (opcional)
-                    <select
-                      className={fieldClass}
-                      value={rules.exception}
-                      disabled={!editable}
-                      onChange={(e) => editRules("exception", e.target.value)}
-                    >
-                      <option value="">Nenhum técnico</option>
-                      {closed &&
-                        rules.exception &&
-                        !team.members.some((r) => r.login === rules.exception) && (
-                          <option value={rules.exception}>{rules.exception}</option>
-                        )}
-                      {team.members.map(({ login, name }) => (
-                        <option key={login} value={login}>
-                          {name} · {login}
-                        </option>
-                      ))}
-                    </select>
-                  </label>
-                  <label className="grid gap-1 text-xs font-medium">
-                    Horário da exceção
-                    <Input
-                      type="time"
-                      value={vtTime(rules.exceptionLimit).slice(0, 5)}
-                      disabled={!editable || !rules.exception}
-                      onChange={(e) => {
-                        const seconds = vtSeconds(e.target.value);
-                        if (seconds !== null) editRules("exceptionLimit", seconds);
-                      }}
-                    />
-                  </label>
+                  )
+                    .filter(([key]) => hasBonus || (key !== "bonusOrders" && key !== "bonusCents"))
+                    .map(([key, label, scale]) => (
+                      <label key={key} className="grid gap-1 text-xs font-medium">
+                        {label}
+                        <Input
+                          type="number"
+                          min={0}
+                          max={key === "maxDays" ? 31 : 100000}
+                          step={1 / scale}
+                          value={rules[key] / scale}
+                          disabled={!editable}
+                          onChange={(e) => {
+                            const value = Number(e.target.value);
+                            if (
+                              Number.isFinite(value) &&
+                              value >= 0 &&
+                              value <= (key === "maxDays" ? 31 : 100000)
+                            )
+                              editRules(key, Math.round(value * scale));
+                          }}
+                        />
+                      </label>
+                    ))}
+                  {hasBonus && (
+                    <>
+                      <label className="grid gap-1 text-xs font-medium">
+                        Média de entrada até
+                        <Input
+                          type="time"
+                          value={vtTime(rules.entryLimit).slice(0, 5)}
+                          disabled={!editable}
+                          onChange={(e) => {
+                            const seconds = vtSeconds(e.target.value);
+                            if (seconds !== null) editRules("entryLimit", seconds);
+                          }}
+                        />
+                      </label>
+                      <label className="grid gap-1 text-xs font-medium">
+                        Exceção de horário (opcional)
+                        <select
+                          className={fieldClass}
+                          value={rules.exception}
+                          disabled={!editable}
+                          onChange={(e) => editRules("exception", e.target.value)}
+                        >
+                          <option value="">Nenhum técnico</option>
+                          {closed &&
+                            rules.exception &&
+                            !team.members.some((r) => r.login === rules.exception) && (
+                              <option value={rules.exception}>{rules.exception}</option>
+                            )}
+                          {team.members.map(({ login, name }) => (
+                            <option key={login} value={login}>
+                              {name} · {login}
+                            </option>
+                          ))}
+                        </select>
+                      </label>
+                      <label className="grid gap-1 text-xs font-medium">
+                        Horário da exceção
+                        <Input
+                          type="time"
+                          value={vtTime(rules.exceptionLimit).slice(0, 5)}
+                          disabled={!editable || !rules.exception}
+                          onChange={(e) => {
+                            const seconds = vtSeconds(e.target.value);
+                            if (seconds !== null) editRules("exceptionLimit", seconds);
+                          }}
+                        />
+                      </label>
+                    </>
+                  )}
                 </div>
               </details>
               {isAdmin && !closed && (
@@ -954,7 +975,7 @@ export function VtRevisitas() {
                           "Média entrada",
                           "Base",
                           "Desconto",
-                          "Bônus",
+                          ...(showBonusColumn ? ["Bônus"] : []),
                           "Pagamento final",
                         ].map((x) => (
                           <th key={x} scope="col" className={headerClass}>
@@ -1032,7 +1053,7 @@ export function VtRevisitas() {
                           <td className={cellClass}>{r.entry === null ? "—" : vtTime(r.entry)}</td>
                           <td className={cellClass}>{formatMoney(r.base)}</td>
                           <td className={cellClass}>{formatMoney(r.discount)}</td>
-                          <td className={cellClass}>{formatMoney(r.bonus)}</td>
+                          {showBonusColumn && <td className={cellClass}>{formatMoney(r.bonus)}</td>}
                           <td className={`${cellClass} font-bold`}>
                             {r.total === null ? "Pendente" : formatMoney(r.total)}
                           </td>

@@ -1,4 +1,5 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useMemo, useRef, useState, type ComponentProps } from "react";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { createFileRoute } from "@tanstack/react-router";
 import {
   AlertTriangle,
@@ -84,12 +85,6 @@ import { createQuarkLocationWorkbook } from "@/lib/quark-location-export";
 import {
   deleteQuarkDirectory,
   deleteQuarkHome,
-  fetchLastQuarkSync,
-  fetchQuarkDays,
-  fetchQuarkDirectories,
-  fetchQuarkHomes,
-  fetchQuarkPeople,
-  fetchQuarkPunches,
   fetchQuarkPunchesForPerson,
   saveQuarkDirectories,
   saveQuarkDirectory,
@@ -97,6 +92,14 @@ import {
   syncQuark,
   syncQuarkLocations,
 } from "@/services/quark";
+import {
+  QUARK_SYNC_RESOURCES,
+  applyQuarkPunchRefresh,
+  quarkDashboardQueries,
+  refreshQuarkQueries,
+  type QuarkPunchRefresh,
+  type QuarkTab,
+} from "@/services/quark-queries";
 
 export const Route = createFileRoute("/_app/admin/quark")({
   head: () => ({
@@ -108,12 +111,13 @@ export const Route = createFileRoute("/_app/admin/quark")({
       },
     ],
   }),
-  component: () => (
-    <QuarkGate>
-      <QuarkPage />
-    </QuarkGate>
-  ),
+  component: QuarkRoute,
 });
+
+function QuarkRoute() {
+  const { user } = useAuth();
+  return <QuarkGate>{user && <QuarkPage key={user.id} userId={user.id} />}</QuarkGate>;
+}
 
 type DirectoryForm = Pick<QuarkDirectory, "city" | "sector" | "supervisor">;
 type HomeForm = {
@@ -125,7 +129,6 @@ type HomeForm = {
   postal_code: string;
   neighborhood: string;
 };
-
 const EMPTY_DIRECTORY: DirectoryForm = { city: "", sector: "", supervisor: "" };
 const EMPTY_HOME: HomeForm = {
   address: "",
@@ -136,6 +139,11 @@ const EMPTY_HOME: HomeForm = {
   postal_code: "",
   neighborhood: "",
 };
+const EMPTY_PEOPLE: QuarkPerson[] = [];
+const EMPTY_DIRECTORIES: QuarkDirectory[] = [];
+const EMPTY_HOMES: QuarkHome[] = [];
+const EMPTY_DAYS: QuarkDay[] = [];
+const EMPTY_PUNCHES: QuarkPunch[] = [];
 
 function localeDate(value: string): string {
   return new Date(`${value}T12:00:00`).toLocaleDateString("pt-BR");
@@ -165,8 +173,16 @@ function syncStatus(run: QuarkSyncRun | null): string {
   return `Atualizado em ${new Date(run.completed_at ?? run.started_at).toLocaleString("pt-BR")}`;
 }
 
-function QuarkPage() {
+function QuarkLoadedTab({
+  ready,
+  ...props
+}: ComponentProps<typeof TabsContent> & { ready: boolean }) {
+  return ready ? <TabsContent {...props} /> : null;
+}
+
+function QuarkPage({ userId }: { userId: string }) {
   const { profile } = useAuth();
+  const queryClient = useQueryClient();
   const initialPeriod = useMemo(() => {
     // O Apps Script abre no ciclo da última informação disponível.
     // A partir do dia 26, o ciclo que acabou no dia 25 é o último fechado;
@@ -177,13 +193,7 @@ function QuarkPage() {
   }, []);
   const [startDate, setStartDate] = useState(initialPeriod.startDate);
   const [endDate, setEndDate] = useState(initialPeriod.endDate);
-  const [people, setPeople] = useState<QuarkPerson[]>([]);
-  const [directories, setDirectories] = useState<QuarkDirectory[]>([]);
-  const [homes, setHomes] = useState<QuarkHome[]>([]);
-  const [days, setDays] = useState<QuarkDay[]>([]);
-  const [punches, setPunches] = useState<QuarkPunch[]>([]);
-  const [lastRun, setLastRun] = useState<QuarkSyncRun | null>(null);
-  const [loading, setLoading] = useState(true);
+  const [activeTab, setActiveTab] = useState<QuarkTab>("hours");
   const [syncing, setSyncing] = useState(false);
   const [search, setSearch] = useState("");
   const [unit, setUnit] = useState("all");
@@ -209,7 +219,7 @@ function QuarkPage() {
   const [mapDate, setMapDate] = useState(endDate);
   const [mapMonth, setMapMonth] = useState(endDate.slice(0, 7));
   const [syncingLocations, setSyncingLocations] = useState(false);
-  const [mapRefreshedKey, setMapRefreshedKey] = useState<string | null>(null);
+  const [mapRefresh, setMapRefresh] = useState<QuarkPunchRefresh | null>(null);
   const [directoryAddOpen, setDirectoryAddOpen] = useState(false);
   const [directoryCandidateKey, setDirectoryCandidateKey] = useState("");
   const [directoryImporting, setDirectoryImporting] = useState(false);
@@ -218,40 +228,36 @@ function QuarkPage() {
   const [homeAddOpen, setHomeAddOpen] = useState(false);
   const [homeCandidateKey, setHomeCandidateKey] = useState("");
 
-  const load = useCallback(async () => {
-    setLoading(true);
-    try {
-      // Faz uma chamada de diagnóstico primeiro. Se a tabela base estiver
-      // indisponível no REST, evita disparar outras cinco requisições com erro.
-      const nextPeople = await fetchQuarkPeople();
-      const [nextDirectories, nextHomes, nextDays, nextPunches, nextRun] = await Promise.all([
-        fetchQuarkDirectories(),
-        fetchQuarkHomes(),
-        fetchQuarkDays(startDate, endDate),
-        fetchQuarkPunches(startDate, endDate),
-        fetchLastQuarkSync(),
-      ]);
-      setPeople(nextPeople);
-      setDirectories(nextDirectories);
-      setHomes(nextHomes);
-      setDays(nextDays);
-      setPunches(nextPunches);
-      setLastRun(nextRun);
-    } catch (error) {
-      console.error("[Quark] Falha ao carregar painel", error);
-      const message =
-        error && typeof error === "object" && "message" in error
-          ? String(error.message)
-          : "Não foi possível carregar os dados.";
-      toast.error(`Quark indisponível no Supabase: ${message}`);
-    } finally {
-      setLoading(false);
-    }
-  }, [startDate, endDate]);
+  const { options, required, periodValid, invalidPeriod } = quarkDashboardQueries(
+    userId,
+    activeTab,
+    startDate,
+    endDate,
+  );
+  const queries = {
+    people: useQuery(options.people),
+    directories: useQuery(options.directories),
+    homes: useQuery(options.homes),
+    days: useQuery(options.days),
+    punches: useQuery(options.punches),
+    lastSync: useQuery(options.lastSync),
+  };
+  const tabQueries = required.map((resource) => queries[resource]);
+  const tabReady = !invalidPeriod && tabQueries.every((query) => query.data !== undefined);
+  const tabError = tabQueries.some((query) => query.isError);
+  const tabRefreshing = tabReady && tabQueries.some((query) => query.isFetching);
+  const people = queries.people.data ?? EMPTY_PEOPLE;
+  const directories = queries.directories.data ?? EMPTY_DIRECTORIES;
+  const homes = queries.homes.data ?? EMPTY_HOMES;
+  const days = queries.days.data ?? EMPTY_DAYS;
+  const punches = queries.punches.data ?? EMPTY_PUNCHES;
+  const lastRun = queries.lastSync.data ?? null;
 
-  useEffect(() => {
-    void load();
-  }, [load]);
+  function retryTabData() {
+    for (const query of tabQueries) {
+      if (query.isError) void query.refetch();
+    }
+  }
 
   const directoryKeys = useMemo(() => new Set(directories.map(personKey)), [directories]);
   const peopleView = useMemo(
@@ -351,12 +357,17 @@ function QuarkPage() {
   );
   const filteredPunches = useMemo(
     () =>
-      punches.filter((punch) => filteredKeys.has(personKey(punch)) && punch.work_date <= todayKey),
-    [punches, filteredKeys, todayKey],
+      activeTab === "occurrences" || activeTab === "locations"
+        ? punches.filter(
+            (punch) => filteredKeys.has(personKey(punch)) && punch.work_date <= todayKey,
+          )
+        : EMPTY_PUNCHES,
+    [activeTab, punches, filteredKeys, todayKey],
   );
   const locationPeople = useMemo(
-    () => filteredPeople.filter((person) => person.home !== null),
-    [filteredPeople],
+    () =>
+      activeTab === "locations" ? filteredPeople.filter((person) => person.home !== null) : [],
+    [activeTab, filteredPeople],
   );
   const locationKeys = useMemo(() => new Set(locationPeople.map(personKey)), [locationPeople]);
   const locationPunches = useMemo(
@@ -368,8 +379,11 @@ function QuarkPage() {
     [peopleView],
   );
   const occurrences = useMemo(
-    () => buildOccurrences(filteredPeople, filteredDays, filteredPunches),
-    [filteredPeople, filteredDays, filteredPunches],
+    () =>
+      activeTab === "occurrences"
+        ? buildOccurrences(filteredPeople, filteredDays, filteredPunches)
+        : [],
+    [activeTab, filteredPeople, filteredDays, filteredPunches],
   );
   const locationRows = useMemo(
     () =>
@@ -428,19 +442,30 @@ function QuarkPage() {
     if (mapMode === "month") return monthPeriod(mapMonth);
     return { startDate, endDate };
   }, [mapMode, mapDate, mapMonth, startDate, endDate]);
-  const mapRangeKey = mapPerson
-    ? `${personKey(mapPerson)}:${mapRange.startDate}:${mapRange.endDate}`
-    : null;
+  const refreshedMap =
+    mapPerson && mapRefresh?.personKey === personKey(mapPerson) ? mapRefresh : null;
   const mapRangeOutsidePanel =
     Boolean(mapRange.startDate && mapRange.endDate) &&
     (mapRange.startDate < startDate || mapRange.endDate > endDate);
-  const mapHasUnloadedRange = mapRangeOutsidePanel && mapRefreshedKey !== mapRangeKey;
+  const mapHasUnloadedRange =
+    mapRangeOutsidePanel &&
+    (!refreshedMap ||
+      mapRange.startDate < refreshedMap.startDate ||
+      mapRange.endDate > refreshedMap.endDate);
   const mapPunches = useMemo(() => {
     if (!mapPerson || !mapRange.startDate || !mapRange.endDate) return [];
-    return punches
+    const key = personKey(mapPerson);
+    const fromPanel = punches.filter(
+      (punch) =>
+        personKey(punch) === key &&
+        (!refreshedMap ||
+          punch.work_date < refreshedMap.startDate ||
+          punch.work_date > refreshedMap.endDate),
+    );
+    // Individual API ranges can extend past the dashboard; keep their rows out of team totals.
+    return [...fromPanel, ...(refreshedMap?.punches ?? EMPTY_PUNCHES)]
       .filter(
         (punch) =>
-          personKey(punch) === personKey(mapPerson) &&
           punch.work_date >= mapRange.startDate &&
           punch.work_date <= mapRange.endDate &&
           punch.work_date <= todayKey,
@@ -450,7 +475,7 @@ function QuarkPage() {
           `${b.work_date} ${b.punch_time ?? ""}`,
         ),
       );
-  }, [mapPerson, mapRange, punches, todayKey]);
+  }, [mapPerson, mapRange, punches, refreshedMap, todayKey]);
   // Original day numbers remain informative; selection uses the unique nearby record IDs.
   const mapDayNumbers = useMemo(() => numberedQuarkPunchesByDay(mapPunches), [mapPunches]);
   const availableIndividualNearReport = useMemo(
@@ -544,11 +569,11 @@ function QuarkPage() {
     try {
       await syncQuark(startDate, endDate);
       toast.success("Dados do Quark atualizados.");
-      await load();
     } catch (error) {
       console.error("[Quark] Falha na sincronização", error);
       toast.error(error instanceof Error ? error.message : "Não foi possível atualizar o Quark.");
     } finally {
+      await refreshQuarkQueries(queryClient, userId, QUARK_SYNC_RESOURCES);
       setSyncing(false);
     }
   }
@@ -752,12 +777,13 @@ function QuarkPage() {
     setMapMode("period");
     setMapNearHomeOnly(false);
     setMapSelectedNearIds(null);
-    setMapRefreshedKey(null);
+    setMapRefresh(null);
     setMapPerson(person);
   }
 
   async function updateMapLocations() {
-    if (!mapPerson || !mapRange.startDate || !mapRange.endDate) return;
+    if (syncing || syncingLocations || !mapPerson || !mapRange.startDate || !mapRange.endDate)
+      return;
     setSyncingLocations(true);
     try {
       await syncQuarkLocations(
@@ -772,24 +798,16 @@ function QuarkPage() {
         mapRange.startDate,
         mapRange.endDate,
       );
-      setPunches((current) => [
-        ...current.filter(
-          (punch) =>
-            !(
-              personKey(punch) === personKey(mapPerson) &&
-              punch.work_date >= mapRange.startDate &&
-              punch.work_date <= mapRange.endDate
-            ),
-        ),
-        ...refreshed,
-      ]);
-      setMapRefreshedKey(mapRangeKey);
+      const next = { personKey: personKey(mapPerson), ...mapRange, punches: refreshed };
+      setMapRefresh(next);
+      await applyQuarkPunchRefresh(queryClient, userId, next);
       toast.success(`${refreshed.length} batida(s) de localização atualizadas.`);
     } catch (error) {
       console.error("[Quark] Falha ao atualizar localizações", error);
       toast.error(
         error instanceof Error ? error.message : "Não foi possível consultar as localizações.",
       );
+      void refreshQuarkQueries(queryClient, userId, ["punches"]);
     } finally {
       setSyncingLocations(false);
     }
@@ -805,7 +823,7 @@ function QuarkPage() {
       }
 
       await saveQuarkDirectories(result.rows);
-      setDirectories(await fetchQuarkDirectories());
+      await refreshQuarkQueries(queryClient, userId, ["directories"]);
 
       const report = [
         `${result.rows.length} associado(s)`,
@@ -916,21 +934,7 @@ function QuarkPage() {
         supervisor: directoryForm.supervisor.trim(),
         updated_by: profile.id,
       });
-      const now = new Date().toISOString();
-      const saved: QuarkDirectory = {
-        unit_id: directoryPerson.unit_id,
-        collaborator_id: directoryPerson.collaborator_id,
-        city: directoryForm.city.trim(),
-        sector: directoryForm.sector.trim(),
-        supervisor: directoryForm.supervisor.trim(),
-        updated_by: profile.id,
-        created_at: directoryPerson.directory?.created_at ?? now,
-        updated_at: now,
-      };
-      setDirectories((current) => [
-        ...current.filter((row) => personKey(row) !== personKey(saved)),
-        saved,
-      ]);
+      await refreshQuarkQueries(queryClient, userId, ["directories"]);
       toast.success("Associação atualizada.");
       setDirectoryPerson(null);
     } catch {
@@ -972,25 +976,7 @@ function QuarkPage() {
         neighborhood: homeForm.neighborhood.trim(),
         updated_by: profile.id,
       });
-      const now = new Date().toISOString();
-      const saved: QuarkHome = {
-        unit_id: homePerson.unit_id,
-        collaborator_id: homePerson.collaborator_id,
-        address: homeForm.address.trim(),
-        latitude,
-        longitude,
-        city: homeForm.city.trim(),
-        state: homeForm.state.trim(),
-        postal_code: homeForm.postal_code.trim(),
-        neighborhood: homeForm.neighborhood.trim(),
-        updated_by: profile.id,
-        created_at: homePerson.home?.created_at ?? now,
-        updated_at: now,
-      };
-      setHomes((current) => [
-        ...current.filter((row) => personKey(row) !== personKey(saved)),
-        saved,
-      ]);
+      await refreshQuarkQueries(queryClient, userId, ["homes"]);
       toast.success("Moradia atualizada.");
       setHomePerson(null);
     } catch {
@@ -1005,7 +991,7 @@ function QuarkPage() {
       return;
     try {
       await deleteQuarkDirectory(person.unit_id, person.collaborator_id);
-      setDirectories((current) => current.filter((row) => personKey(row) !== personKey(person)));
+      await refreshQuarkQueries(queryClient, userId, ["directories"]);
       toast.success("Associação removida.");
     } catch {
       toast.error("Não foi possível remover a associação.");
@@ -1016,7 +1002,7 @@ function QuarkPage() {
     if (!person.home || !window.confirm(`Remover a moradia de ${person.full_name}?`)) return;
     try {
       await deleteQuarkHome(person.unit_id, person.collaborator_id);
-      setHomes((current) => current.filter((row) => personKey(row) !== personKey(person)));
+      await refreshQuarkQueries(queryClient, userId, ["homes"]);
       toast.success("Moradia removida.");
     } catch {
       toast.error("Não foi possível remover a moradia.");
@@ -1057,7 +1043,7 @@ function QuarkPage() {
               onChange={(event) => setEndDate(event.target.value)}
             />
           </div>
-          <Button onClick={updateFromQuark} disabled={syncing || loading || !startDate || !endDate}>
+          <Button onClick={updateFromQuark} disabled={syncing || syncingLocations || !periodValid}>
             {syncing ? (
               <Loader2 className="size-4 animate-spin" />
             ) : (
@@ -1071,9 +1057,15 @@ function QuarkPage() {
       <section className="mb-4 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-border bg-card px-4 py-3 shadow-card">
         <div className="flex items-center gap-2 text-xs">
           <span
-            className={`size-2 rounded-full ${lastRun?.status === "error" ? "bg-destructive" : lastRun?.status === "running" ? "bg-warning" : "bg-success"}`}
+            className={`size-2 rounded-full ${lastRun?.status === "error" ? "bg-destructive" : lastRun?.status === "running" ? "bg-warning" : lastRun ? "bg-success" : "bg-muted-foreground"}`}
           />
-          <b>{syncStatus(lastRun)}</b>
+          <b>
+            {queries.lastSync.isPending
+              ? "Consultando a última atualização..."
+              : queries.lastSync.isError && !lastRun
+                ? "Histórico de atualização indisponível"
+                : syncStatus(lastRun)}
+          </b>
           {lastRun && (
             <span className="text-muted-foreground">
               · período {localeDate(lastRun.period_start)} a {localeDate(lastRun.period_end)}
@@ -1121,15 +1113,12 @@ function QuarkPage() {
         />
       </section>
 
-      {loading ? (
-        <div className="grid min-h-[320px] place-items-center rounded-2xl border border-border bg-card">
-          <div className="text-center">
-            <Loader2 className="mx-auto size-6 animate-spin text-primary" />
-            <p className="mt-2 text-xs text-muted-foreground">Carregando dados do Quark...</p>
-          </div>
-        </div>
-      ) : (
-        <Tabs defaultValue="hours" className="space-y-4">
+      <section aria-label="Seções do Quark">
+        <Tabs
+          value={activeTab}
+          onValueChange={(value) => setActiveTab(value as QuarkTab)}
+          className="space-y-4"
+        >
           <TabsList className="h-auto w-full flex-wrap justify-start gap-1 bg-card p-2 shadow-card">
             <TabsTrigger value="hours">
               <Clock3 className="mr-1.5 size-3.5" /> Banco de horas
@@ -1151,11 +1140,53 @@ function QuarkPage() {
             </TabsTrigger>
           </TabsList>
 
-          <TabsContent value="hours" className="space-y-4">
+          {tabReady && !syncing && tabRefreshing && (
+            <p role="status" className="flex items-center gap-2 text-xs text-muted-foreground">
+              <Loader2 className="size-3 animate-spin" /> Verificando dados em segundo plano...
+            </p>
+          )}
+          {tabReady && tabError && !tabRefreshing && (
+            <div
+              role="status"
+              className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground"
+            >
+              Não foi possível atualizar a seção. Exibindo os últimos dados carregados.
+              <Button variant="ghost" size="sm" onClick={retryTabData}>
+                Tentar novamente
+              </Button>
+            </div>
+          )}
+          {!tabReady && (
+            <TabsContent
+              value={activeTab}
+              className="grid min-h-[220px] place-items-center rounded-2xl border border-border bg-card p-4"
+            >
+              {invalidPeriod ? (
+                <p className="text-center text-xs text-muted-foreground">
+                  Selecione um período válido.
+                </p>
+              ) : tabError ? (
+                <div className="space-y-2 text-center text-xs" role="alert">
+                  <p>Não foi possível carregar os dados desta seção do Quark.</p>
+                  <Button variant="outline" size="sm" onClick={retryTabData}>
+                    Tentar novamente
+                  </Button>
+                </div>
+              ) : (
+                <div className="text-center" role="status">
+                  <Loader2 className="mx-auto size-6 animate-spin text-primary" />
+                  <p className="mt-2 text-xs text-muted-foreground">
+                    Carregando dados desta seção...
+                  </p>
+                </div>
+              )}
+            </TabsContent>
+          )}
+
+          <QuarkLoadedTab ready={tabReady} value="hours" className="space-y-4">
             <QuarkBankHours
               people={filteredPeople}
               days={filteredDays}
-              loading={loading}
               context={{
                 startDate,
                 endDate,
@@ -1168,9 +1199,9 @@ function QuarkPage() {
                 },
               }}
             />
-          </TabsContent>
+          </QuarkLoadedTab>
 
-          <TabsContent value="people">
+          <QuarkLoadedTab ready={tabReady} value="people">
             <KpiGrid
               items={[
                 ["Associados técnicos", technicalPeople.length],
@@ -1213,13 +1244,24 @@ function QuarkPage() {
               </Table>
               {!filteredPeople.length && <Empty text="Nenhum colaborador encontrado." />}
             </Panel>
-          </TabsContent>
+          </QuarkLoadedTab>
 
-          <TabsContent value="occurrences">
+          <QuarkLoadedTab ready={tabReady} value="occurrences">
             <KpiGrid
               items={[
                 ["Ocorrências", occurrences.length],
-                ["Ausências", occurrences.filter((item) => item.type === "absence").length],
+                [
+                  "Faltas no dia",
+                  occurrences.filter((item) => item.type === "full-absence").length,
+                ],
+                [
+                  "Ausências parciais",
+                  occurrences.filter((item) => item.type === "partial-absence").length,
+                ],
+                [
+                  "Ausências a conferir",
+                  occurrences.filter((item) => item.type === "reported-absence").length,
+                ],
                 [
                   "Batidas incompletas",
                   occurrences.filter((item) => item.type === "incomplete").length,
@@ -1232,7 +1274,7 @@ function QuarkPage() {
             />
             <Panel
               title="Ocorrências do período"
-              subtitle="Ausências, atrasos, batidas incompletas, intervalos curtos e excesso de hora extra."
+              subtitle="Ausência parcial indica tempo de ausência em um dia com registro de presença. Falta no dia indica a jornada inteira, sem batidas."
             >
               <Table>
                 <TableHeader>
@@ -1256,20 +1298,33 @@ function QuarkPage() {
                       </TableCell>
                       <TableCell>{item.person.directory?.supervisor ?? "Não associado"}</TableCell>
                       <TableCell>
-                        <span className="rounded-full bg-late-soft px-2 py-1 text-[10px] font-bold text-late-foreground">
+                        <span
+                          className={`inline-block rounded-full px-2 py-1 text-[10px] font-bold ${
+                            item.type === "partial-absence" || item.type === "reported-absence"
+                              ? "bg-warning-soft text-warning-foreground"
+                              : "bg-late-soft text-late-foreground"
+                          }`}
+                        >
                           {item.label}
                         </span>
                       </TableCell>
-                      <TableCell>{item.detail}</TableCell>
+                      <TableCell>
+                        {item.detail}
+                        {item.explanation && (
+                          <small className="block whitespace-normal text-muted-foreground">
+                            {item.explanation}
+                          </small>
+                        )}
+                      </TableCell>
                     </TableRow>
                   ))}
                 </TableBody>
               </Table>
               {!occurrences.length && <Empty text="Nenhuma ocorrência encontrada no período." />}
             </Panel>
-          </TabsContent>
+          </QuarkLoadedTab>
 
-          <TabsContent value="locations" className="space-y-4">
+          <QuarkLoadedTab ready={tabReady} value="locations" className="space-y-4">
             <div className="flex flex-wrap items-end justify-between gap-3 rounded-xl border border-border bg-card p-4 shadow-card">
               <div>
                 <span className="text-[10px] font-black uppercase tracking-[0.12em] text-primary">
@@ -1600,9 +1655,9 @@ function QuarkPage() {
                 </Panel>
               </>
             )}
-          </TabsContent>
+          </QuarkLoadedTab>
 
-          <TabsContent value="directory" className="space-y-4">
+          <QuarkLoadedTab ready={tabReady} value="directory" className="space-y-4">
             <KpiGrid
               items={[
                 ["Com supervisor", technicalPeople.length],
@@ -1711,9 +1766,9 @@ function QuarkPage() {
                 <Empty text="Nenhuma associação técnica encontrada. Importe o dados.xlsx ou adicione um colaborador." />
               )}
             </Panel>
-          </TabsContent>
+          </QuarkLoadedTab>
 
-          <TabsContent value="homes" className="space-y-4">
+          <QuarkLoadedTab ready={tabReady} value="homes" className="space-y-4">
             <KpiGrid
               items={[
                 ["Equipe técnica", technicalPeople.length],
@@ -1791,9 +1846,9 @@ function QuarkPage() {
                 </TableBody>
               </Table>
             </Panel>
-          </TabsContent>
+          </QuarkLoadedTab>
         </Tabs>
-      )}
+      </section>
 
       <Dialog
         open={directoryAddOpen}
@@ -1962,7 +2017,9 @@ function QuarkPage() {
                   <Label>Fonte</Label>
                   <Button
                     onClick={() => void updateMapLocations()}
-                    disabled={syncingLocations || !mapRange.startDate || !mapRange.endDate}
+                    disabled={
+                      syncing || syncingLocations || !mapRange.startDate || !mapRange.endDate
+                    }
                   >
                     {syncingLocations ? (
                       <Loader2 className="size-4 animate-spin" />
@@ -2435,8 +2492,9 @@ function KpiGrid({
   onItemClick?: (label: string) => void;
 }) {
   const icons = [Users, Clock3, AlertTriangle, Building2];
+  const columns = items.length > 4 ? "lg:grid-cols-3 2xl:grid-cols-6" : "xl:grid-cols-4";
   return (
-    <div className="mb-4 grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
+    <div className={`mb-4 grid gap-3 sm:grid-cols-2 ${columns}`}>
       {items.map(([label, value], index) => {
         const Icon = icons[index] ?? Users;
         const clickable = clickableItems.includes(label);

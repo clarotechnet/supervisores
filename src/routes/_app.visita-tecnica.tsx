@@ -45,7 +45,7 @@ function VisitaTecnica() {
           revisitas ? "bg-primary text-primary-foreground" : "text-muted-foreground hover:bg-muted",
         )}
       >
-        Revisitas
+        Pagamento Revisita
       </Link>
     </nav>
   );
