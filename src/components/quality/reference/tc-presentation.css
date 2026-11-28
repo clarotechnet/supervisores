@@ -3,3 +3,8 @@
 .reference-body:is(.presentation-mode, .slides-frame-active) #tcSupervisorControls {
   display: none !important;
 }
+
+/* Only the VT renderer applies the measured width of its results columns. */
+.reference-body.unified-embed .app > .hero.tc-vt-score-aligned {
+  grid-template-columns: var(--tc-vt-score-width) repeat(2, minmax(0, 1fr)) !important;
+}

@@ -103,6 +103,24 @@ try {
       { technicalVisit, records },
     );
     const root = page.locator("#host");
+    const waitForScoreAlignment = () =>
+      page.waitForFunction(
+        () => {
+          const shadow = document.getElementById("host").shadowRoot;
+          const points = shadow.querySelector(
+            '#tcHead .tc-columns th[data-sort="prod"]:last-child',
+          );
+          const score = shadow.querySelector(".hero .score");
+          const scroll = shadow.querySelector("#panelView .tablewrap").scrollLeft;
+          return (
+            Math.abs(
+              score.getBoundingClientRect().right - points.getBoundingClientRect().right - scroll,
+            ) < 1
+          );
+        },
+        undefined,
+        { timeout: 2500 },
+      );
     const state = () => page.evaluate(() => window.engine.getProjectState());
     const snapshotRows = (await state()).rows;
     const referenceMonth = async (month) => {
@@ -121,6 +139,22 @@ try {
       assert.ok((await root.locator("#tcCurrentReferenceNote").textContent()).includes(label));
     };
     await referenceMonth("2026-10");
+    if (technicalVisit) {
+      await waitForScoreAlignment();
+      await page.setViewportSize({ width: 1000, height: 950 });
+      await waitForScoreAlignment();
+      const scroller = root.locator("#panelView .tablewrap");
+      await scroller.evaluate((element) => (element.scrollLeft = 35));
+      assert.ok(await scroller.evaluate((element) => element.scrollLeft > 0));
+      await waitForScoreAlignment();
+      await scroller.evaluate((element) => (element.scrollLeft = 0));
+      await page.setViewportSize({ width: 520, height: 950 });
+      await root.locator(".hero:not(.tc-vt-score-aligned)").waitFor();
+      await page.setViewportSize({ width: 1440, height: 950 });
+      await waitForScoreAlignment();
+    } else {
+      assert.equal(await root.locator(".tc-vt-score-aligned").count(), 0);
+    }
     assert.deepEqual(await page.evaluate(() => window.engine.getUnifiedMonths().selected), [
       "2026-10",
     ]);
@@ -212,6 +246,7 @@ try {
     );
     await page.evaluate(() => window.engine.setUnifiedMonths([]));
     await referenceMonth("2026-11");
+    if (technicalVisit) await waitForScoreAlignment();
     if (await root.locator("#tcProjectionPlanner").evaluate((element) => element.open))
       await root.locator("#tcProjectionPlanner summary").click();
     await page.evaluate(() => {
@@ -221,6 +256,7 @@ try {
     });
     await referenceMonth("2026-10");
     assert.equal((await state()).result.length, 1);
+    if (technicalVisit) await waitForScoreAlignment();
     await root.locator("#tcProjectionPlanner").evaluate((element) => {
       element.open = false;
       element.dispatchEvent(new Event("toggle"));
@@ -300,6 +336,7 @@ try {
       qq150AndVT175: true,
       inclusiveProductivityBoundariesAndProjection: true,
       presentationAndSlides: true,
+      vtScoreAlignedWithPointsColumn: true,
       productionWrites: 0,
       screenshots,
     }),

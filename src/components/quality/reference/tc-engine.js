@@ -622,12 +622,34 @@ function tcWireCurrentResults(root){
   if(current){tcModalReturnFocus=b;showTech(current);}
  });
 }
+const tcScoreRow = environment.technicalVisit ? $('.app > .hero') : null;
+function tcAlignVtScore(table) {
+ if (!tcScoreRow) return;
+ const points = table.querySelector('.tc-columns th[data-sort="prod"]:last-child');
+ let width = '';
+ if (points && table.getClientRects().length) {
+  const bounds = tcScoreRow.getBoundingClientRect();
+  const gap = parseFloat(window.getComputedStyle(tcScoreRow).columnGap) || 0;
+  // Keep the alignment at the table's origin, even while its columns scroll.
+  const target = points.getBoundingClientRect().right + table.parentElement.scrollLeft - bounds.left;
+  const minimumKpiWidth = 120;
+  if (target > 0 && bounds.width - target >= 2 * (minimumKpiWidth + gap)) {
+   width = target.toFixed(2) + 'px';
+  }
+ }
+ if (width === tcScoreRow.style.getPropertyValue('--tc-vt-score-width')) return;
+ if (width) tcScoreRow.style.setProperty('--tc-vt-score-width', width);
+ else tcScoreRow.style.removeProperty('--tc-vt-score-width');
+ tcScoreRow.classList.toggle('tc-vt-score-aligned', Boolean(width));
+}
 function tcUpdateCurrentPins(){
  const table=$('#tcResults'),header=table.querySelector('.tc-fixed-status'),width=header?.getBoundingClientRect().width||0;
  if(width>0)table.style.setProperty('--tc-current-status-width',width.toFixed(2)+'px');
+ tcAlignVtScore(table);
 }
 if(typeof ResizeObserver==='function'){
  const currentPinsObserver=new ResizeObserver(tcUpdateCurrentPins);currentPinsObserver.observe($('#tcResults'));
+ if(tcScoreRow)currentPinsObserver.observe(tcScoreRow);
 }
 
 function modernTrendSvg(direction,outcome='neutral'){
