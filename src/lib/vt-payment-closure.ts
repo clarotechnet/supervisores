@@ -1,9 +1,15 @@
-import { VT_CITIES, vtTime, type VtPayment, type VtPeriod } from "./vt-revisitas";
+import {
+  VT_CITIES,
+  vtHasPaymentBonus,
+  vtTime,
+  type VtPayment,
+  type VtPeriod,
+} from "./vt-revisitas";
 
 type VtPaymentClosureRow = Pick<
   VtPayment,
   "technician" | "productive" | "revisits" | "days" | "entry" | "base" | "discount"
-> & { login: string; total: number };
+> & { login: string; bonus?: VtPayment["bonus"]; total: number };
 
 export type VtPaymentClosureSource = Pick<VtPeriod, "city" | "period" | "closed_at" | "snapshot">;
 
@@ -19,7 +25,7 @@ export const VT_PAYMENT_CLOSURE_TITLE = "Fechamento Pagamento Revisitas VT";
 const filePrefix = `technet-${VT_PAYMENT_CLOSURE_TITLE.toLowerCase().replaceAll(" ", "-")}`;
 export const vtClosureMoney = (cents: number | null) =>
   cents === null ? "-" : money.format(cents / 100);
-export const VT_CLOSURE_COLUMNS = [
+const VT_CLOSURE_COLUMNS = [
   { key: "technician", label: "Técnico", width: 218, excelWidth: 46 },
   { key: "login", label: "Login", width: 68, excelWidth: 15 },
   { key: "productive", label: "O.S. produtivas", width: 78, excelWidth: 17 },
@@ -28,6 +34,7 @@ export const VT_CLOSURE_COLUMNS = [
   { key: "entry", label: "Média de entrada", width: 86, excelWidth: 19 },
   { key: "base", label: "Base", width: 72, excelWidth: 14 },
   { key: "discount", label: "Desconto", width: 72, excelWidth: 14 },
+  { key: "bonus", label: "Bônus", width: 68, excelWidth: 14 },
   { key: "total", label: "Pagamento final", width: 94, excelWidth: 19 },
 ] as const satisfies ReadonlyArray<{
   key: keyof VtPaymentClosureRow;
@@ -42,6 +49,7 @@ export type VtPaymentClosure = {
   competence: string;
   closedAt: string;
   file: string;
+  columns: ReadonlyArray<(typeof VT_CLOSURE_COLUMNS)[number]>;
   rows: VtPaymentClosureRow[];
   total: number;
 };
@@ -49,6 +57,7 @@ export type VtPaymentClosure = {
 export function vtPaymentClosure(source: VtPaymentClosureSource): VtPaymentClosure | null {
   // The exports must use the saved snapshot, never the current preview or technician filter.
   if (!source.closed_at || !source.snapshot?.payments.length) return null;
+  const showBonus = vtHasPaymentBonus(source.city);
   const rows: VtPaymentClosureRow[] = [];
   for (const row of source.snapshot.payments) {
     if (row.total === null || !Number.isSafeInteger(row.total)) return null;
@@ -61,6 +70,7 @@ export function vtPaymentClosure(source: VtPaymentClosureSource): VtPaymentClosu
       entry: row.entry,
       base: row.base,
       discount: row.discount,
+      ...(showBonus ? { bonus: row.bonus ?? null } : {}),
       total: row.total,
     });
   }
@@ -72,6 +82,9 @@ export function vtPaymentClosure(source: VtPaymentClosureSource): VtPaymentClosu
     competence: `${month.slice(5)}/${month.slice(0, 4)}`,
     closedAt: closedTime.format(new Date(source.closed_at)),
     file: `${filePrefix}-${citySlug}-${month}`,
+    columns: showBonus
+      ? VT_CLOSURE_COLUMNS
+      : VT_CLOSURE_COLUMNS.filter(({ key }) => key !== "bonus"),
     rows: rows.sort(
       (a, b) => a.technician.localeCompare(b.technician, "pt-BR") || a.login.localeCompare(b.login),
     ),
@@ -79,8 +92,14 @@ export function vtPaymentClosure(source: VtPaymentClosureSource): VtPaymentClosu
   };
 }
 
+export function vtClosureIsMoneyColumn(
+  key: keyof VtPaymentClosureRow,
+): key is "base" | "discount" | "bonus" | "total" {
+  return key === "base" || key === "discount" || key === "bonus" || key === "total";
+}
+
 export function vtClosureDisplay(row: VtPaymentClosureRow, key: keyof VtPaymentClosureRow): string {
-  if (key === "base" || key === "discount" || key === "total") return vtClosureMoney(row[key]);
+  if (vtClosureIsMoneyColumn(key)) return vtClosureMoney(row[key] ?? null);
   if (key === "entry") return row.entry === null ? "-" : vtTime(row.entry);
   if (key === "technician" || key === "login") return row[key] || "-";
   const value = row[key];
@@ -89,9 +108,9 @@ export function vtClosureDisplay(row: VtPaymentClosureRow, key: keyof VtPaymentC
 
 export function vtClosureExcelValue(row: VtPaymentClosureRow, key: keyof VtPaymentClosureRow) {
   if (key === "entry") return row.entry === null ? null : row.entry / 86400;
-  if (key === "base" || key === "discount" || key === "total") {
+  if (vtClosureIsMoneyColumn(key)) {
     const cents = row[key];
-    return cents === null ? null : cents / 100;
+    return cents == null ? null : cents / 100;
   }
   return row[key];
 }

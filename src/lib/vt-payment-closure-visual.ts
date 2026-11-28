@@ -1,6 +1,5 @@
 import { PDFDocument, StandardFonts, rgb } from "pdf-lib";
 import {
-  VT_CLOSURE_COLUMNS,
   VT_PAYMENT_CLOSURE_TITLE,
   vtClosureDisplay,
   vtClosureMoney,
@@ -59,19 +58,21 @@ function wrap(text: string, fits: (value: string) => boolean) {
 }
 
 export async function buildVtPaymentClosureVisual(report: VtPaymentClosure) {
+  const widthScale = tableWidth / report.columns.reduce((sum, column) => sum + column.width, 0);
+  const columns = report.columns.map((column) => ({ ...column, width: column.width * widthScale }));
   const pdf = await PDFDocument.create();
   const regular = await pdf.embedFont(StandardFonts.Helvetica);
   const bold = await pdf.embedFont(StandardFonts.HelveticaBold);
   const measure = (value: string, size: number, strong: boolean) =>
     (strong ? bold : regular).widthOfTextAtSize(value.normalize("NFC"), size);
   const bodySize = 9;
-  const wrapCell = (row: Row, column: (typeof VT_CLOSURE_COLUMNS)[number]) =>
+  const wrapCell = (row: Row, column: (typeof columns)[number]) =>
     wrap(
       vtClosureDisplay(row, column.key).normalize("NFC"),
       (value) => measure(value, bodySize, column.key === "total") <= column.width - 14,
     );
   const prepared = report.rows.map((row) => {
-    const cells = VT_CLOSURE_COLUMNS.map((column) => wrapCell(row, column));
+    const cells = columns.map((column) => wrapCell(row, column));
     return { cells, height: Math.max(21, ...cells.map((cell) => cell.length * 11 + 8)) };
   });
   const pageRows: (typeof prepared)[] = [[]];
@@ -134,7 +135,7 @@ export async function buildVtPaymentClosureVisual(report: VtPaymentClosure) {
 
     rect(margin, headerY, tableWidth, 24, ink);
     let x = margin;
-    for (const [i, column] of VT_CLOSURE_COLUMNS.entries()) {
+    for (const [i, column] of columns.entries()) {
       const right = i > 1;
       text(column.label, x + (right ? column.width - 7 : 7), headerY + 7, 8.2, white, true, right);
       x += column.width;
@@ -143,7 +144,7 @@ export async function buildVtPaymentClosureVisual(report: VtPaymentClosure) {
     records.forEach((record, rowIndex) => {
       rect(margin, y, tableWidth, record.height, rowIndex % 2 ? "#f4f7fa" : white);
       let offset = margin;
-      VT_CLOSURE_COLUMNS.forEach((column, i) => {
+      columns.forEach((column, i) => {
         const values = record.cells[i]!;
         const right = i > 1;
         const top = y + (record.height - (values.length - 1) * 11 - bodySize) / 2;

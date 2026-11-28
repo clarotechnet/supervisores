@@ -5,7 +5,7 @@ import { PDFDocument } from "pdf-lib";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
 import { VtPaymentClosureActions } from "@/components/quality/VtPaymentClosureActions";
-import { vtDefaultPaymentRules, vtSeconds, type VtPayment } from "@/lib/vt-revisitas";
+import { VT_CITIES, vtDefaultPaymentRules, vtSeconds, type VtPayment } from "@/lib/vt-revisitas";
 import { vtPaymentClosure, type VtPaymentClosureSource } from "@/lib/vt-payment-closure";
 import { buildVtPaymentClosureVisual } from "@/lib/vt-payment-closure-visual";
 import { buildVtPaymentClosureWorkbook } from "@/lib/vt-payment-closure-xlsx";
@@ -54,7 +54,7 @@ describe("exportação do fechamento de pagamentos VT", () => {
     expect(closed).toContain("Excel (.xlsx)");
   });
 
-  it("oculta o bônus sem alterar valores gravados ou a ordem do snapshot", () => {
+  it("oculta o bônus em Fortaleza sem alterar valores gravados ou a ordem do snapshot", () => {
     const report = vtPaymentClosure(source)!;
     expect(report.competence).toBe("11/2026");
     expect(report.file).toBe("technet-fechamento-pagamento-revisitas-vt-fortaleza-2026-11");
@@ -69,7 +69,7 @@ describe("exportação do fechamento de pagamentos VT", () => {
   });
 
   it("exporta o Excel formatado com valores numéricos, horário e sem a coluna Bônus", async () => {
-    const report = vtPaymentClosure({ ...source, city: "natal" })!;
+    const report = vtPaymentClosure(source)!;
     const workbook = new ExcelJS.Workbook();
     const generated = await buildVtPaymentClosureWorkbook(report);
     await workbook.xlsx.load(await generated.xlsx.writeBuffer());
@@ -87,13 +87,41 @@ describe("exportação do fechamento de pagamentos VT", () => {
       "Pagamento final",
     ]);
     expect(sheet.getCell("A2").value).toBe("Fechamento Pagamento Revisitas VT");
-    expect(sheet.getCell("A3").value).toBe("Natal / Parnamirim");
+    expect(sheet.getCell("A3").value).toBe("Fortaleza");
     expect(sheet.getCell("B8").value).toBe("0001");
     expect(vtSeconds(sheet.getCell("F8").value)).toBe(29700);
     expect(sheet.getCell("I5").value).toBe(560);
     expect(sheet.getCell("I5").numFmt).toBe('"R$" #,##0.00');
     expect(sheet.getCell("I9").value).toBe(380);
     expect(sheet.autoFilter).toBe("A7:I9");
+  });
+
+  it("mostra o bônus salvo em Natal / Parnamirim no Excel e no layout de PDF e PNG", async () => {
+    const report = vtPaymentClosure({ ...source, city: "natal" })!;
+    expect(report.city).toBe("Natal / Parnamirim");
+    expect(report.rows.map(({ bonus, total }) => [bonus, total])).toEqual([
+      [0, 18000],
+      [20000, 38000],
+    ]);
+    expect(report.total).toBe(56000);
+
+    const workbook = new ExcelJS.Workbook();
+    const generated = await buildVtPaymentClosureWorkbook(report);
+    await workbook.xlsx.load(await generated.xlsx.writeBuffer());
+    const sheet = workbook.getWorksheet("Fechamento")!;
+    expect(sheet.getCell("I7").value).toBe("Bônus");
+    expect(sheet.getCell("I8").value).toBe(0);
+    expect(sheet.getCell("I9").value).toBe(200);
+    expect(sheet.getCell("I9").numFmt).toBe('"R$" #,##0.00');
+    expect(sheet.getCell("J7").value).toBe("Pagamento final");
+    expect(sheet.getCell("J9").value).toBe(380);
+    expect(sheet.getCell("J5").value).toBe(560);
+    expect(sheet.autoFilter).toBe("A7:J9");
+
+    const visual = await buildVtPaymentClosureVisual(report);
+    expect(visual.svgPages()[0]).toMatch(/>Bônus<.*>R\$\s200,00</);
+    const pdf = await PDFDocument.load(await visual.pdfBytes());
+    expect(pdf.getTitle()).toBe("Fechamento Pagamento Revisitas VT - Natal / Parnamirim - 11/2026");
   });
 
   it("pagina o PDF e a imagem sem omitir técnicos, horários ou o resumo", async () => {
@@ -128,6 +156,7 @@ describe("exportação do fechamento de pagamentos VT", () => {
 });
 
 const qaDirectory = process.env["VT_PAYMENT_CLOSURE_QA_DIR"];
+const qaCity = process.env["VT_PAYMENT_CLOSURE_QA_CITY"] === "natal" ? "natal" : "fortaleza";
 it.skipIf(!qaDirectory)(
   "gera artefatos de validação do fechamento com dados fictícios",
   async () => {
@@ -141,30 +170,37 @@ it.skipIf(!qaDirectory)(
       "Gabriela Exemplo de Revisitas",
       "Henrique Teste de Pagamento",
     ];
+    const rules = vtDefaultPaymentRules(qaCity);
     const payments = names.map((name, i) => {
       const days = 25 - i;
       const base = 1200 * days;
       const revisits = (i + 2) % 7;
       const discount = revisits >= 5 ? revisits * 2000 : 0;
+      const productive = 148 - i * 7;
+      const entry = 28175 + 363 * i;
+      const bonus =
+        productive >= rules.bonusOrders && entry <= rules.entryLimit ? rules.bonusCents : 0;
       return payment(name, {
         login: `TESTE${String(i + 1).padStart(2, "0")}`,
-        productive: 148 - i * 7,
+        productive,
         revisits,
         days,
-        entry: 28175 + 363 * i,
+        entry,
         base,
         discount,
-        total: base - discount,
+        bonus,
+        total: base - discount + bonus,
       });
     });
     const closure = vtPaymentClosure({
       ...source,
+      city: qaCity,
       snapshot: {
-        rules: vtDefaultPaymentRules("fortaleza"),
+        rules,
         payments,
       },
     })!;
-    const report = { ...closure, city: "Fortaleza - exemplo com dados fictícios" };
+    const report = { ...closure, city: `${VT_CITIES[qaCity]} - exemplo com dados fictícios` };
     const visual = await buildVtPaymentClosureVisual(report);
     const workbook = await buildVtPaymentClosureWorkbook(report);
     const sample = `${report.file}-exemplo`;
