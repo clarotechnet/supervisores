@@ -9,6 +9,17 @@ export const VT_IMPORT_LABELS = {
   entries: "Média de entradas",
 } as const;
 export type VtImportKind = keyof typeof VT_IMPORT_LABELS;
+export type VtWriteKind = VtImportKind | "close" | "payment-exclusion";
+export type VtPaymentExclusions = Record<string, string>;
+export const VT_NON_PAYMENT_REASON_MAX = 160;
+
+export function vtNonPaymentReason(value: unknown): string | undefined {
+  if (typeof value !== "string") return undefined;
+  const reason = value.trim();
+  return reason && reason.length <= VT_NON_PAYMENT_REASON_MAX && !/\p{Cc}/u.test(reason)
+    ? reason
+    : undefined;
+}
 
 interface VtSheetClassification {
   improductive: boolean;
@@ -84,6 +95,7 @@ export interface VtPayment {
   discount: number;
   bonus: number | null;
   total: number | null;
+  nonPaymentReason?: string;
   attendance?: {
     name: string;
     login: string;
@@ -109,6 +121,8 @@ export interface VtPeriod {
   days: VtAttendance[];
   entries: VtAttendance[];
   sources: Partial<Record<VtImportKind, VtSource>>;
+  /** Absent only on databases that have not installed the payment-exclusion migration. */
+  payment_exclusions?: VtPaymentExclusions;
   closed_at: string | null;
   snapshot: VtSnapshot | null;
 }
@@ -519,7 +533,7 @@ export function vtArea(order: VtOrder): string {
     : order.neighborhood;
 }
 
-const expungedCodes = new Set([203, 204, 570, 473, 583]);
+const expungedCodes = new Set([203, 204, 400, 473, 570, 583]);
 const productiveVirtuaCodes = new Set([549, 540]);
 const isPreventiveIndoor = (order: VtOrder) =>
   nameKey(order.service) === "MANUTENCAO PREVENTIVA INDOOR I";
@@ -913,6 +927,7 @@ export function vtTeamPayments(
   days: readonly VtAttendance[],
   entries: readonly VtAttendance[],
   rules: VtRules,
+  exclusions?: Readonly<VtPaymentExclusions>,
 ) {
   const roster = new Map(
     vtAttendanceRoster(team.attendance(days), team.attendance(entries)).map((row) => [
@@ -925,7 +940,8 @@ export function vtTeamPayments(
     const { login, name } = member;
     const summary = totals.get(login) ?? { productive: 0, revisits: 0 };
     const needsConfirmation = team.pending.has(login);
-    if (!summary.productive && !needsConfirmation) return [];
+    const nonPaymentReason = vtNonPaymentReason(exclusions?.[login]);
+    if (!summary.productive && !needsConfirmation && !nonPaymentReason) return [];
     const attendance = roster.get(login);
     return [
       {
@@ -937,6 +953,7 @@ export function vtTeamPayments(
           needsConfirmation ? "suggested" : undefined,
         ),
         login,
+        ...(nonPaymentReason && { nonPaymentReason, total: 0 }),
       },
     ];
   });

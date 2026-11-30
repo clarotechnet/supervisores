@@ -153,6 +153,48 @@ describe("exportação do fechamento de pagamentos VT", () => {
     expect(svg.join("")).toContain("08:15:00");
     expect(svg.join("")).toContain("Página 2 de 2");
   });
+
+  it.each(["fortaleza", "natal"] as const)(
+    "exporta zero e motivo do fechamento de %s",
+    async (city) => {
+      const reason = "Férias & licença registradas para esta competência.";
+      const report = vtPaymentClosure({
+        ...source,
+        city,
+        snapshot: {
+          rules: vtDefaultPaymentRules(city),
+          payments: [
+            payment("Técnica A", { days: 1, base: 1200, total: 0, nonPaymentReason: reason }),
+            payment("Técnico B"),
+          ],
+        },
+      })!;
+      expect(report.total).toBe(18000);
+      expect(report.rows[0]).toMatchObject({ total: 0, base: 1200, nonPaymentReason: reason });
+      expect(report.rows[1]).not.toHaveProperty("nonPaymentReason");
+
+      const workbook = new ExcelJS.Workbook();
+      const generated = await buildVtPaymentClosureWorkbook(report);
+      await workbook.xlsx.load(await generated.xlsx.writeBuffer());
+      const sheet = workbook.getWorksheet("Fechamento")!;
+      const totalColumn = city === "natal" ? 10 : 9;
+      expect(sheet.getCell(5, totalColumn).value).toBe(180);
+      expect(sheet.getCell(8, totalColumn).value).toBe(0);
+      expect(sheet.getCell(7, totalColumn + 1).value).toBe("Motivo do não pagamento");
+      expect(sheet.getCell(8, totalColumn + 1).value).toBe(reason);
+      expect(sheet.getCell(8, totalColumn + 1).alignment.wrapText).toBe(true);
+      expect(sheet.getCell(9, totalColumn + 1).value).toBeNull();
+
+      const visual = await buildVtPaymentClosureVisual(report);
+      const svg = visual.svgPages()[0]!;
+      expect(svg).toContain(
+        "Sem pagamento: Férias &amp; licença registradas para esta competência.",
+      );
+      expect(svg).toMatch(/>R\$\s0,00</);
+      expect(svg.includes(">Bônus<")).toBe(city === "natal");
+      expect((await PDFDocument.load(await visual.pdfBytes())).getPageCount()).toBe(1);
+    },
+  );
 });
 
 const qaDirectory = process.env["VT_PAYMENT_CLOSURE_QA_DIR"];
@@ -189,7 +231,11 @@ it.skipIf(!qaDirectory)(
         base,
         discount,
         bonus,
-        total: base - discount + bonus,
+        total: i === 1 ? 0 : base - discount + bonus,
+        ...(i === 1 && {
+          nonPaymentReason:
+            "Férias durante a competência. Sem pagamento de revisitas neste fechamento.",
+        }),
       });
     });
     const closure = vtPaymentClosure({

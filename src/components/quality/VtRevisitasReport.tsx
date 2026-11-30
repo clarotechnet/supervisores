@@ -19,8 +19,7 @@ const reportColors = {
   width,
   fontFamily: "Arial, sans-serif",
 } as CSSProperties;
-const rankOnFirstPage = 8;
-const rankPerExtraPage = 28;
+const rankPerPage = 24;
 
 function ReportPage({
   model,
@@ -80,7 +79,15 @@ function ReportPage({
   );
 }
 
-function ReportHeat({ model, city }: { model: VtChartModel; city: VtChartScope["city"] }) {
+function ReportHeat({
+  model,
+  city,
+  wide = false,
+}: {
+  model: VtChartModel;
+  city: VtChartScope["city"];
+  wide?: boolean;
+}) {
   return (
     <section className="min-w-0 rounded-xl border border-border p-3">
       <div className="mb-2 flex items-start justify-between gap-2">
@@ -100,20 +107,47 @@ function ReportHeat({ model, city }: { model: VtChartModel; city: VtChartScope["
           Maior
         </span>
       </div>
-      <VtStaticHeatMap city={city} heat={model.heat} width={598} height={238} />
+      <VtStaticHeatMap city={city} heat={model.heat} width={wide ? 1046 : 598} height={238} />
+    </section>
+  );
+}
+
+function ReportRanking({ ranking, start }: { ranking: VtChartModel["ranking"]; start: number }) {
+  const batch = ranking.slice(start, start + rankPerPage);
+  const middle = Math.ceil(batch.length / 2);
+  const max = Math.max(1, ranking[0]?.productive ?? 0);
+  return (
+    <section className="min-w-0 rounded-xl border border-border p-3">
+      <h2 className="text-sm font-semibold">
+        Produtividade por técnico{start > 0 ? " · continuação" : ""}
+      </h2>
+      <p className="mb-2 mt-1 text-[11px] text-muted-foreground">
+        {ranking.length === 0
+          ? "Nenhuma O.S. produtiva no recorte"
+          : `O.S. produtivas · ${
+              ranking.length > rankPerPage
+                ? `técnicos ${start + 1} a ${start + batch.length} de ${ranking.length}`
+                : `${ranking.length} técnico(s)`
+            }`}
+      </p>
+      {batch.length > 0 && (
+        <div className="grid grid-cols-2 gap-5">
+          <VtProductivityRows rows={batch.slice(0, middle)} max={max} report />
+          {middle < batch.length && (
+            <VtProductivityRows rows={batch.slice(middle)} max={max} report />
+          )}
+        </div>
+      )}
     </section>
   );
 }
 
 export function VtRevisitasReport({ model, scope }: { model: VtChartModel; scope: VtChartScope }) {
   const ranking = model.ranking;
-  const max = Math.max(1, ranking[0]?.productive ?? 0);
-  const additional = scope.technician
-    ? 0
-    : Math.ceil(Math.max(0, ranking.length - rankOnFirstPage) / rankPerExtraPage);
+  const pages = scope.technician ? 1 : Math.max(1, Math.ceil(ranking.length / rankPerPage));
   return (
     <>
-      <ReportPage model={model} scope={scope} page={1} pages={additional + 1}>
+      <ReportPage model={model} scope={scope} page={1} pages={pages}>
         <div className="grid grid-cols-7 gap-2">
           {vtChartMetrics(model.total).map(([label, value]) => (
             <div
@@ -135,80 +169,56 @@ export function VtRevisitasReport({ model, scope }: { model: VtChartModel; scope
             <VtTrendPlot model={model} variant="revisits" width={496} height={166} />
           </div>
         )}
-        <div className="grid grid-cols-[624px_minmax(0,1fr)] gap-3">
-          <ReportHeat model={model} city={scope.city} />
-          <section className="min-w-0 rounded-xl border border-border p-3">
-            {scope.technician ? (
-              <>
-                <h2 className="text-sm font-semibold">Revisitas por bairro</h2>
-                {scope.daysWorked != null && (
-                  <p className="mt-1 text-[11px] text-muted-foreground">
-                    Dias trabalhados na competência: {scope.daysWorked.toLocaleString("pt-BR")}
-                  </p>
-                )}
-                {model.heat.areas.length ? (
-                  <ol className="mt-2 space-y-1 text-xs">
-                    {model.heat.areas.slice(0, 8).map((area) => (
-                      <li
-                        key={area.key}
-                        className="flex justify-between gap-3 border-b border-border px-1 py-1"
-                      >
-                        <span>
-                          {area.label}
-                          {!area.point && " (sem localização)"}
-                        </span>
-                        <strong>{area.count.toLocaleString("pt-BR")}</strong>
-                      </li>
-                    ))}
-                  </ol>
-                ) : (
-                  <p className="mt-2 text-xs text-muted-foreground">
-                    Nenhum bairro identificado no recorte.
-                  </p>
-                )}
-                {model.heat.areas.length > 8 && (
-                  <p className="mt-2 text-[11px] text-muted-foreground">
-                    Os 8 bairros com mais revisitas.
-                  </p>
-                )}
-              </>
-            ) : (
-              <>
-                <h2 className="text-sm font-semibold">Produtividade por técnico</h2>
-                <p className="mb-2 mt-1 text-[11px] text-muted-foreground">
-                  O.S. produtivas
-                  {additional > 0 &&
-                    ` · ${rankOnFirstPage} de ${ranking.length} técnicos (continua)`}
+        {scope.technician ? (
+          <div className="grid grid-cols-[624px_minmax(0,1fr)] gap-3">
+            <ReportHeat model={model} city={scope.city} />
+            <section className="min-w-0 rounded-xl border border-border p-3">
+              <h2 className="text-sm font-semibold">Revisitas por bairro</h2>
+              {scope.daysWorked != null && (
+                <p className="mt-1 text-[11px] text-muted-foreground">
+                  Dias trabalhados na competência: {scope.daysWorked.toLocaleString("pt-BR")}
                 </p>
-                <VtProductivityRows rows={ranking.slice(0, rankOnFirstPage)} max={max} />
-              </>
-            )}
-          </section>
-        </div>
+              )}
+              {model.heat.areas.length ? (
+                <ol className="mt-2 space-y-1 text-xs">
+                  {model.heat.areas.slice(0, 8).map((area) => (
+                    <li
+                      key={area.key}
+                      className="flex justify-between gap-3 border-b border-border px-1 py-1"
+                    >
+                      <span>
+                        {area.label}
+                        {!area.point && " (sem localização)"}
+                      </span>
+                      <strong>{area.count.toLocaleString("pt-BR")}</strong>
+                    </li>
+                  ))}
+                </ol>
+              ) : (
+                <p className="mt-2 text-xs text-muted-foreground">
+                  Nenhum bairro identificado no recorte.
+                </p>
+              )}
+              {model.heat.areas.length > 8 && (
+                <p className="mt-2 text-[11px] text-muted-foreground">
+                  Os 8 bairros com mais revisitas.
+                </p>
+              )}
+            </section>
+          </div>
+        ) : (
+          <>
+            <ReportRanking ranking={ranking} start={0} />
+            {pages === 1 && <ReportHeat model={model} city={scope.city} wide />}
+          </>
+        )}
       </ReportPage>
-      {Array.from({ length: additional }, (_, index) => {
-        const start = rankOnFirstPage + index * rankPerExtraPage;
-        const batch = ranking.slice(start, start + rankPerExtraPage);
-        const middle = Math.ceil(batch.length / 2);
-        return (
-          <ReportPage
-            key={start}
-            model={model}
-            scope={scope}
-            page={index + 2}
-            pages={additional + 1}
-          >
-            <h2 className="font-semibold">Produtividade por técnico · continuação</h2>
-            <p className="text-xs text-muted-foreground">
-              O.S. produtivas · técnicos {start + 1} a {start + batch.length} de {ranking.length}
-            </p>
-            <div className="grid grid-cols-2 gap-5">
-              <VtProductivityRows rows={batch.slice(0, middle)} max={max} />
-              <VtProductivityRows rows={batch.slice(middle)} max={max} />
-            </div>
-          </ReportPage>
-        );
-      })}
+      {Array.from({ length: pages - 1 }, (_, index) => (
+        <ReportPage key={index} model={model} scope={scope} page={index + 2} pages={pages}>
+          <ReportRanking ranking={ranking} start={(index + 1) * rankPerPage} />
+          {index + 2 === pages && <ReportHeat model={model} city={scope.city} wide />}
+        </ReportPage>
+      ))}
     </>
   );
 }

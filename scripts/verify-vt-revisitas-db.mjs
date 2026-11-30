@@ -21,12 +21,15 @@ const helpers = quality.slice(
   quality.indexOf("create table public.quality_imports"),
 );
 const migrationBody = (file) =>
-  // Keep both migrations and their fixtures in the test's single transaction.
+  // Keep migrations and their fixtures in the test's single transaction.
   readFileSync(`supabase/migrations/${file}`, "utf8")
     .replace(/^begin;\r?$/im, "")
     .replace(/^commit;\r?$/im, "");
 const migration = migrationBody("20261119181119_add_vt_revisita_periodos.sql");
-const attendanceKeyMigration = migrationBody("20261123133200_vt_revisitas_identificar_atendimentos.sql");
+const attendanceKeyMigration = migrationBody(
+  "20261123133200_vt_revisitas_identificar_atendimentos.sql",
+);
+const paymentExclusionMigration = migrationBody("20261130172145_vt_revisitas_nao_pagamento.sql");
 const sql = `
 begin;
 do $$ begin
@@ -136,6 +139,93 @@ do $$ begin
   if has_function_privilege('authenticated','private.vt_revisita_order_key(jsonb)','execute') then raise exception 'Exposição da função interna'; end if;
 end $$;
 select 'OK: atendimento por O.S., WO e dia; legado preservado; reimportação idempotente; acesso e fechamento intactos' as teste;
+
+create table public.quality_technician_directory (login text primary key, city text not null, sector text not null);
+insert into public.quality_technician_directory values
+  ('ZN1', 'Natal / Parnamirim', 'Visita Técnica'),
+  ('ZA1', 'Natal', 'Adesão'),
+  ('ZF1', 'Fortaleza', 'Visita técnica');
+${paymentExclusionMigration}
+
+set role authenticated;
+select set_config('test.uid','00000000-0000-0000-0000-000000000002',false);
+do $$ begin
+  begin
+    perform public.vt_revisita_write('natal','2026-11-01',2,'payment-exclusion','{"login":"ZN1","reason":"Férias"}');
+    raise exception 'Supervisor conseguiu editar pagamento';
+  exception when insufficient_privilege then null; end;
+end $$;
+
+select set_config('test.uid','00000000-0000-0000-0000-000000000001',false);
+do $$
+declare
+  edit jsonb := '{"login":" zn1 ","reason":"  Férias  "}';
+  no_payment jsonb := '{"technician":"Férias teste","login":"ZN1","days":null,"entry":null,"total":0,"nonPaymentReason":"Férias"}';
+  normal_payment jsonb := '{"technician":"Pagamento teste","login":"ZN2","days":1,"entry":29700,"total":1200}';
+  snap jsonb := jsonb_build_object('rules', '{}'::jsonb, 'payments', jsonb_build_array(no_payment, normal_payment));
+  bad jsonb;
+begin
+  if not exists (select 1 from public.vt_revisita_periodos where city='fortaleza' and closed_at is not null
+      and revision=7 and payment_exclusions='{}'::jsonb and snapshot#>>'{payments,0,total}'='12000') then
+    raise exception 'A migração alterou o fechamento antigo';
+  end if;
+  foreach bad in array array[
+    '{"login":"ZN1","reason":" "}'::jsonb,
+    '{"login":"ZN1"}'::jsonb,
+    '{"login":"ZA1","reason":"Férias"}'::jsonb,
+    '{"login":"ZF1","reason":"Férias"}'::jsonb,
+    jsonb_build_object('login','ZN1','reason',repeat('a',161))
+  ] loop
+    begin
+      perform public.vt_revisita_write('natal','2026-11-01',2,'payment-exclusion',bad);
+      raise exception 'Aceitou motivo ou login incompatível';
+    exception when invalid_parameter_value then null; end;
+  end loop;
+
+  if public.vt_revisita_write('natal','2026-11-01',2,'payment-exclusion',edit) <> 3 then
+    raise exception 'Edição não avançou a revisão';
+  end if;
+  begin
+    perform public.vt_revisita_write('natal','2026-11-01',2,'payment-exclusion',edit);
+    raise exception 'Edição aceitou revisão desatualizada';
+  exception when serialization_failure then null; end;
+  perform public.vt_revisita_write('natal','2026-11-01',3,'payment-exclusion','{"login":"ZN1","reason":null}');
+  if not exists (select 1 from public.vt_revisita_periodos where city='natal' and payment_exclusions='{}'::jsonb) then
+    raise exception 'Exceção não removida';
+  end if;
+  perform public.vt_revisita_write('natal','2026-11-01',4,'payment-exclusion',edit);
+  perform public.vt_revisita_write('natal','2026-11-01',5,'days',
+    '{"file":"dia.xlsx","rows":[{"id":"LOGIN:ZN2","technician":"Pagamento teste","login":"ZN2","value":1}]}');
+  perform public.vt_revisita_write('natal','2026-11-01',6,'entries',
+    '{"file":"hora.xlsx","rows":[{"id":"LOGIN:ZN2","technician":"Pagamento teste","login":"ZN2","value":29700}]}');
+  if not exists (select 1 from public.vt_revisita_periodos where city='natal' and period='2026-11-01'
+      and payment_exclusions='{"ZN1":"Férias"}'::jsonb and jsonb_array_length(orders)=1) then
+    raise exception 'Registro incorreto ou perdido após importação';
+  end if;
+
+  foreach bad in array array[
+    jsonb_set(snap, '{payments,0,total}', '1200'),
+    jsonb_set(snap, '{payments,0,nonPaymentReason}', '"Outro motivo"'),
+    snap #- '{payments,0}',
+    jsonb_set(snap, '{payments,2}', no_payment),
+    jsonb_set(snap, '{payments,1,days}', 'null')
+  ] loop
+    begin
+      perform public.vt_revisita_write('natal','2026-11-01',7,'close',bad);
+      raise exception 'Aceitou fechamento incompleto ou divergente';
+    exception when invalid_parameter_value then null; end;
+  end loop;
+  perform public.vt_revisita_write('natal','2026-11-01',7,'close',snap);
+  if not exists (select 1 from public.vt_revisita_periodos where city='natal' and closed_at is not null and snapshot=snap) then
+    raise exception 'Cópia fechada sem motivo ou valor incorreto';
+  end if;
+  begin
+    perform public.vt_revisita_write('natal','2026-11-01',8,'payment-exclusion','{"login":"ZN1","reason":null}');
+    raise exception 'Alterou exceção de um período fechado';
+  exception when object_not_in_prerequisite_state then null; end;
+end $$;
+reset role;
+select 'OK: exceção por competência, VT da cidade, motivo persistido, valor zero e fechamento imutável' as teste;
 rollback;
 `;
 
