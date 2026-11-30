@@ -63,8 +63,15 @@ export async function buildVtPaymentClosureVisual(report: VtPaymentClosure) {
   const pdf = await PDFDocument.create();
   const regular = await pdf.embedFont(StandardFonts.Helvetica);
   const bold = await pdf.embedFont(StandardFonts.HelveticaBold);
+  const characters = new Set(regular.getCharacterSet());
+  // Preserve the original Unicode text in PNG and XLSX; unsupported PDF glyphs
+  // must not prevent the rest of a saved reason or the report from being exported.
+  const pdfText = (value: string) =>
+    Array.from(value.normalize("NFC"), (c) => (characters.has(c.codePointAt(0)!) ? c : "?")).join(
+      "",
+    );
   const measure = (value: string, size: number, strong: boolean) =>
-    (strong ? bold : regular).widthOfTextAtSize(value.normalize("NFC"), size);
+    (strong ? bold : regular).widthOfTextAtSize(pdfText(value), size);
   const bodySize = 9;
   const wrapCell = (row: Row, column: (typeof columns)[number]) =>
     wrap(
@@ -73,7 +80,19 @@ export async function buildVtPaymentClosureVisual(report: VtPaymentClosure) {
     );
   const prepared = report.rows.map((row) => {
     const cells = columns.map((column) => wrapCell(row, column));
-    return { cells, height: Math.max(21, ...cells.map((cell) => cell.length * 11 + 8)) };
+    const detailsHeight = Math.max(21, ...cells.map((cell) => cell.length * 11 + 8));
+    const reason = row.nonPaymentReason
+      ? wrap(
+          `Sem pagamento: ${row.nonPaymentReason}`,
+          (value) => measure(value, bodySize, false) <= tableWidth - 24,
+        )
+      : [];
+    return {
+      cells,
+      detailsHeight,
+      reason,
+      height: detailsHeight + (reason.length ? reason.length * 11 + 6 : 0),
+    };
   });
   const pageRows: (typeof prepared)[] = [[]];
   let bottom = firstRowY;
@@ -147,20 +166,27 @@ export async function buildVtPaymentClosureVisual(report: VtPaymentClosure) {
       columns.forEach((column, i) => {
         const values = record.cells[i]!;
         const right = i > 1;
-        const top = y + (record.height - (values.length - 1) * 11 - bodySize) / 2;
+        const top = y + (record.detailsHeight - (values.length - 1) * 11 - bodySize) / 2;
         values.forEach((value, index) =>
           text(
             value,
             offset + (right ? column.width - 7 : 7),
             top + index * 11,
             bodySize,
-            column.key === "total" ? "#145839" : ink,
+            column.key === "total" && !record.reason.length ? "#145839" : ink,
             column.key === "total",
             right,
           ),
         );
         offset += column.width;
       });
+      if (record.reason.length) {
+        const top = y + record.detailsHeight;
+        rect(margin + 7, top, 2, record.reason.length * 11, red);
+        record.reason.forEach((value, index) =>
+          text(value, margin + 14, top + index * 11, bodySize, muted),
+        );
+      }
       y += record.height;
     });
     rect(margin, y, tableWidth, 1, line);
@@ -222,7 +248,7 @@ export async function buildVtPaymentClosureVisual(report: VtPaymentClosure) {
             color: color(shape.fill),
           });
         } else if (shape.kind === "text") {
-          page.drawText(shape.value, {
+          page.drawText(pdfText(shape.value), {
             x: shape.x,
             y: height - shape.y - shape.size,
             size: shape.size,

@@ -1,6 +1,7 @@
 import {
   VT_CITIES,
   vtHasPaymentBonus,
+  vtNonPaymentReason,
   vtTime,
   type VtPayment,
   type VtPeriod,
@@ -9,7 +10,9 @@ import {
 type VtPaymentClosureRow = Pick<
   VtPayment,
   "technician" | "productive" | "revisits" | "days" | "entry" | "base" | "discount"
-> & { login: string; bonus?: VtPayment["bonus"]; total: number };
+> & { login: string; bonus?: VtPayment["bonus"]; total: number; nonPaymentReason?: string };
+
+type VtClosureColumnKey = Exclude<keyof VtPaymentClosureRow, "nonPaymentReason">;
 
 export type VtPaymentClosureSource = Pick<VtPeriod, "city" | "period" | "closed_at" | "snapshot">;
 
@@ -37,7 +40,7 @@ const VT_CLOSURE_COLUMNS = [
   { key: "bonus", label: "Bônus", width: 68, excelWidth: 14 },
   { key: "total", label: "Pagamento final", width: 94, excelWidth: 19 },
 ] as const satisfies ReadonlyArray<{
-  key: keyof VtPaymentClosureRow;
+  key: VtClosureColumnKey;
   label: string;
   width: number;
   excelWidth: number;
@@ -61,6 +64,7 @@ export function vtPaymentClosure(source: VtPaymentClosureSource): VtPaymentClosu
   const rows: VtPaymentClosureRow[] = [];
   for (const row of source.snapshot.payments) {
     if (row.total === null || !Number.isSafeInteger(row.total)) return null;
+    const nonPaymentReason = row.total === 0 ? vtNonPaymentReason(row.nonPaymentReason) : undefined;
     rows.push({
       technician: row.technician,
       login: row.login || row.attendance?.login || "",
@@ -72,6 +76,7 @@ export function vtPaymentClosure(source: VtPaymentClosureSource): VtPaymentClosu
       discount: row.discount,
       ...(showBonus ? { bonus: row.bonus ?? null } : {}),
       total: row.total,
+      ...(nonPaymentReason && { nonPaymentReason }),
     });
   }
   const month = source.period.slice(0, 7);
@@ -93,12 +98,12 @@ export function vtPaymentClosure(source: VtPaymentClosureSource): VtPaymentClosu
 }
 
 export function vtClosureIsMoneyColumn(
-  key: keyof VtPaymentClosureRow,
+  key: VtClosureColumnKey,
 ): key is "base" | "discount" | "bonus" | "total" {
   return key === "base" || key === "discount" || key === "bonus" || key === "total";
 }
 
-export function vtClosureDisplay(row: VtPaymentClosureRow, key: keyof VtPaymentClosureRow): string {
+export function vtClosureDisplay(row: VtPaymentClosureRow, key: VtClosureColumnKey): string {
   if (vtClosureIsMoneyColumn(key)) return vtClosureMoney(row[key] ?? null);
   if (key === "entry") return row.entry === null ? "-" : vtTime(row.entry);
   if (key === "technician" || key === "login") return row[key] || "-";
@@ -106,7 +111,7 @@ export function vtClosureDisplay(row: VtPaymentClosureRow, key: keyof VtPaymentC
   return value === null ? "-" : decimal.format(value);
 }
 
-export function vtClosureExcelValue(row: VtPaymentClosureRow, key: keyof VtPaymentClosureRow) {
+export function vtClosureExcelValue(row: VtPaymentClosureRow, key: VtClosureColumnKey) {
   if (key === "entry") return row.entry === null ? null : row.entry / 86400;
   if (vtClosureIsMoneyColumn(key)) {
     const cents = row[key];

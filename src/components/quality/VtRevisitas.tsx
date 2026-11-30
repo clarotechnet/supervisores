@@ -8,6 +8,7 @@ import {
   FileUp,
   LockKeyhole,
   MapPin,
+  Pencil,
   RefreshCw,
   Wallet,
 } from "lucide-react";
@@ -24,6 +25,14 @@ import {
   AlertDialogHeader,
   AlertDialogTitle,
 } from "@/components/ui/alert-dialog";
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from "@/components/ui/dialog";
 import { useAuth } from "@/hooks/useAuth";
 import { qualityKeys } from "@/hooks/useQualityLoading";
 import { useVtAttendanceLinks } from "@/hooks/useVtAttendanceLinks";
@@ -33,9 +42,11 @@ import {
   prepareVtOrderImport,
   VT_CITIES,
   VT_IMPORT_LABELS,
+  VT_NON_PAYMENT_REASON_MAX,
   vtDefaultPaymentRules,
   vtFilterOrderDetails,
   vtHasPaymentBonus,
+  vtNonPaymentReason,
   vtOrderServiceOptions,
   vtSeconds,
   vtTeamPayments,
@@ -47,6 +58,7 @@ import {
   type VtOrder,
   type VtPayment,
   type VtRules,
+  type VtWriteKind,
 } from "@/lib/vt-revisitas";
 import {
   vtChartMetrics,
@@ -92,6 +104,14 @@ type Preview = {
   revision: number;
 };
 type View = "orders" | "charts" | "days" | "entries" | "payment";
+type PaymentEdit = {
+  login: string;
+  name: string;
+  reason: string;
+  savedReason: string | undefined;
+  revision: number;
+  removeOnly?: boolean;
+};
 const EMPTY_ORDERS: VtOrder[] = [];
 const EMPTY_ATTENDANCE: VtAttendance[] = [];
 const EMPTY_DIRECTORY: QualityLogin[] = [];
@@ -133,6 +153,7 @@ export function VtRevisitas() {
   const [closing, setClosing] = useState(false);
   const [busy, setBusy] = useState(false);
   const [preview, setPreview] = useState<Preview | null>(null);
+  const [paymentEdit, setPaymentEdit] = useState<PaymentEdit | null>(null);
   const [feedback, setFeedback] = useState<{ ok: boolean; message: string }>();
   const fileInput = useRef<HTMLInputElement>(null);
   const importKind = useRef<VtImportKind>("orders");
@@ -166,6 +187,7 @@ export function VtRevisitas() {
   const days = data?.days ?? EMPTY_ATTENDANCE;
   const entries = data?.entries ?? EMPTY_ATTENDANCE;
   const closed = !!data?.closed_at;
+  const paymentExclusions = data?.payment_exclusions;
   const editable = isAdmin && !closed && !busy && !isPending && !isFetching && !error;
   const scope = `${city}:${month}`;
   const rules = data?.snapshot?.rules ?? rulesByPeriod[scope] ?? vtDefaultPaymentRules(city);
@@ -217,9 +239,15 @@ export function VtRevisitas() {
     () =>
       closed
         ? (data?.snapshot?.payments ?? EMPTY_PAYMENTS)
-        : vtTeamPayments(team, days, entries, rules),
-    [closed, data?.snapshot, team, days, entries, rules],
+        : vtTeamPayments(team, days, entries, rules, paymentExclusions),
+    [closed, data?.snapshot, team, days, entries, rules, paymentExclusions],
   );
+  const orphanedExclusions =
+    !closed && directory.isSuccess && paymentExclusions
+      ? Object.entries(paymentExclusions).filter(
+          ([login]) => !team.members.some((r) => r.login === login),
+        )
+      : [];
   const visiblePayments = payments.filter((row) => {
     if (!activeTech) return true;
     const login = row.login || row.attendance?.login;
@@ -228,7 +256,18 @@ export function VtRevisitas() {
   const pendingCount = payments.filter((row) => row.total === null).length;
   const selectedPayment = techLogin ? visiblePayments[0] : undefined;
   const ready =
-    directory.isSuccess && !directory.isFetching && payments.length > 0 && pendingCount === 0;
+    directory.isSuccess &&
+    !directory.isFetching &&
+    orders.length > 0 &&
+    days.length > 0 &&
+    entries.length > 0 &&
+    payments.length > 0 &&
+    pendingCount === 0 &&
+    orphanedExclusions.length === 0;
+  const canEditPayment =
+    editable && paymentExclusions !== undefined && directory.isSuccess && !directory.isFetching;
+  const paymentEditOutdated = !!paymentEdit && paymentEdit.revision !== data?.revision;
+  const newPaymentReason = vtNonPaymentReason(paymentEdit?.reason);
 
   function changeOrderMetric(next: VtOrderMetric) {
     setOrderMetric(next);
@@ -251,6 +290,20 @@ export function VtRevisitas() {
     setReviewedRevision(null);
     setFeedback(undefined);
     setPreview(null);
+    setPaymentEdit(null);
+  }
+  function editPayment(login: string, name: string, removeOnly = false) {
+    if (!canEditPayment || !data) return;
+    const savedReason = paymentExclusions?.[login];
+    setFeedback(undefined);
+    setPaymentEdit({
+      login,
+      name,
+      savedReason,
+      reason: savedReason ?? "",
+      revision: data.revision,
+      removeOnly,
+    });
   }
   function editRules<K extends keyof VtRules>(key: K, value: VtRules[K]) {
     setRulesByPeriod((all) => ({ ...all, [scope]: { ...rules, [key]: value } }));
@@ -305,11 +358,7 @@ export function VtRevisitas() {
       setBusy(false);
     }
   }
-  async function write(
-    kind: VtImportKind | "close",
-    payload: unknown,
-    revision = data?.revision ?? 0,
-  ) {
+  async function write(kind: VtWriteKind, payload: unknown, revision = data?.revision ?? 0) {
     if (!editable || opLock.current || (kind === "close" && (!ready || !reviewed))) return;
     opLock.current = true;
     setBusy(true);
@@ -333,12 +382,15 @@ export function VtRevisitas() {
         queryClient.invalidateQueries({ queryKey: periodKey }),
         queryClient.invalidateQueries({ queryKey: historyKey }),
       ]);
+      if (kind === "payment-exclusion") setPaymentEdit(null);
       setFeedback({
         ok: true,
         message:
           kind === "close"
             ? "Competência fechada. Pagamentos e bases foram congelados."
-            : "Importação concluída. As linhas com a mesma chave foram atualizadas sem duplicar.",
+            : kind === "payment-exclusion"
+              ? "Alteração de pagamento salva nesta competência."
+              : "Importação concluída. As linhas com a mesma chave foram atualizadas sem duplicar.",
       });
     } catch (e) {
       setPreview(null);
@@ -348,6 +400,11 @@ export function VtRevisitas() {
       opLock.current = false;
       setBusy(false);
     }
+  }
+
+  function savePaymentEdit(reason: string | null) {
+    if (!paymentEdit || !canEditPayment || paymentEditOutdated) return;
+    void write("payment-exclusion", { login: paymentEdit.login, reason }, paymentEdit.revision);
   }
 
   const counts = vtChartMetrics(chartModel.total);
@@ -503,7 +560,7 @@ export function VtRevisitas() {
           {vtErrorMessage(error)}
         </p>
       )}
-      {feedback && (
+      {feedback && !paymentEdit && (
         <p
           role={feedback.ok ? "status" : "alert"}
           className={`rounded-xl border p-3 text-sm ${feedback.ok ? "border-emerald-600/30 bg-emerald-600/5" : "border-destructive/40 bg-destructive/5"}`}
@@ -815,12 +872,41 @@ export function VtRevisitas() {
                 <p className="mt-2 text-xs text-muted-foreground">
                   {!directory.isSuccess
                     ? "O fechamento exige acesso ao cadastro de Visita técnica."
-                    : pendingCount
-                      ? `${pendingCount} técnico(s) VT com pendências de vínculo ou de dados. Confira as indicações na tabela antes de fechar.`
-                      : ready
-                        ? "Dados completos para revisão."
-                        : "São necessárias O.S. produtivas, dias e média de entrada dos técnicos VT para fechar."}
+                    : orphanedExclusions.length
+                      ? "Confira as exceções de pagamento sem cadastro VT nesta cidade antes de fechar."
+                      : pendingCount
+                        ? `${pendingCount} técnico(s) VT com pendências de vínculo ou de dados. Confira as indicações na tabela antes de fechar.`
+                        : ready
+                          ? "Dados completos para revisão."
+                          : "São necessárias O.S. produtivas, dias e média de entrada dos técnicos VT para fechar."}
                 </p>
+              )}
+              {isAdmin && !closed && data && paymentExclusions === undefined && (
+                <p className="mt-2 text-xs text-muted-foreground">
+                  A edição de pagamento por técnico estará disponível após a atualização da base de
+                  Revisitas.
+                </p>
+              )}
+              {orphanedExclusions.length > 0 && (
+                <ul className="mt-2 space-y-1 rounded-lg border border-border p-3 text-xs">
+                  {orphanedExclusions.map(([login, reason]) => (
+                    <li key={login} className="flex flex-wrap items-center justify-between gap-2">
+                      <span>
+                        {login} · Sem pagamento: {reason}
+                      </span>
+                      {isAdmin && (
+                        <Button
+                          variant="outline"
+                          size="sm"
+                          disabled={!canEditPayment}
+                          onClick={() => editPayment(login, login, true)}
+                        >
+                          Revisar exceção
+                        </Button>
+                      )}
+                    </li>
+                  ))}
+                </ul>
               )}
               {!closed && hasUnsavedLinks && (
                 <p role="alert" className="mt-2 text-xs text-destructive">
@@ -1001,7 +1087,13 @@ export function VtRevisitas() {
                                       .join(" · ")}
                               </div>
                             )}
-                            {!closed && r.attendanceIssue && (
+                            {r.nonPaymentReason && (
+                              <p className="mt-1 break-words text-muted-foreground">
+                                <strong className="text-foreground">Sem pagamento:</strong>{" "}
+                                {r.nonPaymentReason}
+                              </p>
+                            )}
+                            {!closed && r.attendanceIssue && !r.nonPaymentReason && (
                               <p className="mt-1 whitespace-normal text-muted-foreground">
                                 {attendanceNotes[r.attendanceIssue]}
                               </p>
@@ -1056,6 +1148,20 @@ export function VtRevisitas() {
                           {showBonusColumn && <td className={cellClass}>{formatMoney(r.bonus)}</td>}
                           <td className={`${cellClass} font-bold`}>
                             {r.total === null ? "Pendente" : formatMoney(r.total)}
+                            {isAdmin && !closed && paymentExclusions !== undefined && r.login && (
+                              <Button
+                                type="button"
+                                variant="ghost"
+                                size="sm"
+                                className="-ml-1 mt-1 flex h-7 px-1 text-xs font-normal text-muted-foreground"
+                                aria-label={`Editar pagamento de ${r.technician}`}
+                                disabled={!canEditPayment}
+                                onClick={() => editPayment(r.login!, r.technician)}
+                              >
+                                <Pencil />
+                                Editar pagamento
+                              </Button>
+                            )}
                           </td>
                         </tr>
                       ))}
@@ -1071,6 +1177,85 @@ export function VtRevisitas() {
           </TabsContent>
         </Tabs>
       )}
+      <Dialog open={!!paymentEdit} onOpenChange={(open) => !open && !busy && setPaymentEdit(null)}>
+        <DialogContent>
+          {paymentEdit && (
+            <form
+              className="space-y-4"
+              onSubmit={(event) => {
+                event.preventDefault();
+                if (!paymentEdit.removeOnly && newPaymentReason) savePaymentEdit(newPaymentReason);
+              }}
+            >
+              <DialogHeader>
+                <DialogTitle>Editar pagamento</DialogTitle>
+                <DialogDescription>
+                  {paymentEdit.name} · {VT_CITIES[city]} · {formatMonth(month)}
+                  <span className="mt-2 block">
+                    {paymentEdit.removeOnly
+                      ? "Este login não está mais no cadastro VT desta cidade. Remova a exceção ou confira o cadastro para continuar."
+                      : "Marcar como não pagar deixa o pagamento final em R$ 0,00. O motivo aparecerá nos relatórios do fechamento."}
+                  </span>
+                </DialogDescription>
+              </DialogHeader>
+              {paymentEdit.removeOnly ? (
+                <p className="break-words text-sm">Motivo registrado: {paymentEdit.savedReason}</p>
+              ) : (
+                <div className="grid gap-2">
+                  <Label htmlFor="vt-non-payment-reason">Motivo do não pagamento</Label>
+                  <Input
+                    id="vt-non-payment-reason"
+                    required
+                    maxLength={VT_NON_PAYMENT_REASON_MAX}
+                    placeholder="Ex.: Férias"
+                    value={paymentEdit.reason}
+                    disabled={busy}
+                    onChange={(event) => {
+                      setFeedback(undefined);
+                      setPaymentEdit({ ...paymentEdit, reason: event.target.value });
+                    }}
+                  />
+                </div>
+              )}
+              {(paymentEditOutdated || feedback?.ok === false) && (
+                <p role="alert" className="text-sm text-destructive">
+                  {paymentEditOutdated
+                    ? "A competência foi atualizada. Feche e abra a edição novamente."
+                    : feedback?.message}
+                </p>
+              )}
+              <DialogFooter className="gap-2">
+                <Button
+                  type="button"
+                  variant="outline"
+                  disabled={busy}
+                  onClick={() => setPaymentEdit(null)}
+                >
+                  Cancelar
+                </Button>
+                {paymentEdit.savedReason && (
+                  <Button
+                    type="button"
+                    variant="secondary"
+                    disabled={!canEditPayment || paymentEditOutdated}
+                    onClick={() => savePaymentEdit(null)}
+                  >
+                    {paymentEdit.removeOnly ? "Remover exceção" : "Voltar ao cálculo normal"}
+                  </Button>
+                )}
+                {!paymentEdit.removeOnly && (
+                  <Button
+                    type="submit"
+                    disabled={!newPaymentReason || !canEditPayment || paymentEditOutdated}
+                  >
+                    {paymentEdit.savedReason ? "Salvar motivo" : "Marcar como não pagar"}
+                  </Button>
+                )}
+              </DialogFooter>
+            </form>
+          )}
+        </DialogContent>
+      </Dialog>
       <AlertDialog
         open={!!preview}
         onOpenChange={(open) => {

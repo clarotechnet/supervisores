@@ -12,6 +12,7 @@ import {
   vtDate,
   vtDefaultPaymentRules,
   vtFilterOrderDetails,
+  vtNonPaymentReason,
   vtOrderKey,
   vtOrderMatchesCategory,
   vtOrderServiceOptions,
@@ -184,6 +185,58 @@ describe("Revisitas VT", () => {
     expect(calc("natal", 140, 29700)).toMatchObject({ bonus: 20000, total: 50000 });
     expect(calc("natal", 139, 29700)).toMatchObject({ bonus: 0, total: 30000 });
     expect(calc("natal", 140, 29701)).toMatchObject({ bonus: 0, total: 30000 });
+  });
+
+  it("zera só o pagamento final pelo login VT, preserva a prévia e aceita falta de ponto da pessoa excluída", () => {
+    const directory = [
+      registered("Z1", "Técnico 1"),
+      registered("Z2", "Técnica em férias"),
+      registered("Z3", "Pessoa da Adesão", "Fortaleza", "Adesão/Serviços"),
+      registered("Z4", "Técnico de Natal", "Natal"),
+    ];
+    const team = vtTeamScope(
+      classifyVtOrders([order("A", "2026-11-01", 517)]),
+      directory,
+      "fortaleza",
+    );
+    const days = [loginAttendance("Técnico 1", "Z1", 1)];
+    const entries = [loginAttendance("Técnico 1", "Z1", 29700)];
+    const rules = vtDefaultPaymentRules("fortaleza");
+    expect(vtTeamPayments(team, days, entries, rules)).toMatchObject([
+      { login: "Z1", total: 1200 },
+    ]);
+    const excluded = vtTeamPayments(team, days, entries, rules, {
+      Z1: "  Férias  ",
+      Z2: "Outro motivo",
+      Z3: "Não é VT",
+      Z4: "Outra cidade",
+    });
+    expect(excluded).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          login: "Z1",
+          total: 0,
+          productive: 1,
+          days: 1,
+          entry: 29700,
+          base: 1200,
+          nonPaymentReason: "Férias",
+        }),
+        expect.objectContaining({
+          login: "Z2",
+          total: 0,
+          productive: 0,
+          days: null,
+          entry: null,
+          nonPaymentReason: "Outro motivo",
+        }),
+      ]),
+    );
+    expect(excluded).toHaveLength(2);
+    expect(vtNonPaymentReason("\t ")).toBeUndefined();
+    expect(vtNonPaymentReason("sem\npagamento")).toBeUndefined();
+    expect(vtNonPaymentReason("a".repeat(161))).toBeUndefined();
+    expect(vtTeamPayments(team, days, entries, rules, { Z1: " " })[0]?.total).toBe(1200);
   });
 
   it("não vincula homônimo da Adesão e só confirma grafia para o login VT correspondente", () => {
@@ -465,9 +518,9 @@ describe("Revisitas VT", () => {
       revisits: 1,
     });
   });
-  it("considera 400 improdutivo e separa expurgos do volume produtivo", () => {
+  it("mantém 399 improdutivo e separa expurgos do volume produtivo", () => {
     const rows = classifyVtOrders([
-      order("1", "2026-11-01", 400, "BOUND"),
+      order("1", "2026-11-01", 399, "BOUND"),
       order("2", "2026-11-02", 516, "BOUND"),
       order("3", "2026-11-01", 570, "EXP"),
       order("4", "2026-11-03", 505, "EXP"),
@@ -493,7 +546,7 @@ describe("Revisitas VT", () => {
         description: "REVISITA CANCELADA",
         expunge: true,
       }),
-      order("5", "2026-11-02", 400, "IMPRODUTIVA"),
+      order("5", "2026-11-02", 399, "IMPRODUTIVA"),
     ]);
     const cancelled = rows.filter((r) => vtOrderMatchesCategory(r, "cancelled"));
     expect(cancelled.map((r) => r.code).sort()).toEqual([0, 1]);
@@ -514,7 +567,7 @@ describe("Revisitas VT", () => {
     });
     expect(
       rows.filter((r) => vtOrderMatchesCategory(r, "improductive")).map((r) => r.code),
-    ).toEqual([400]);
+    ).toEqual([399]);
     expect(vtSummaries(rows, () => "Total")[0]).toEqual({
       name: "Total",
       orders: 5,
@@ -525,7 +578,7 @@ describe("Revisitas VT", () => {
       expunged: 0,
     });
   });
-  it.each([203, 204, 570, 473, 583])(
+  it.each([203, 204, 400, 473, 570, 583])(
     "expurga a baixa %s sem retorno, inclusive de planilha antiga",
     (code) => {
       const rows = classifyVtOrders([
@@ -589,7 +642,7 @@ describe("Revisitas VT", () => {
   it("ignora expurgos no vínculo sem bloquear um retorno produtivo real", () => {
     const rows = classifyVtOrders([
       order("original", "2026-11-01", 517, "C1"),
-      order("expurgada-1", "2026-11-02", 203, "C1"),
+      order("correcao", "2026-11-02", 400, "C1", { description: "CORREÇÃO DE CADASTRO" }),
       order("retorno", "2026-11-03", 516, "C1"),
       order("expurgada-2", "2026-11-04", 204, "C1"),
       order("sem-retorno", "2026-11-01", 517, "C2", {

@@ -1,7 +1,7 @@
 import { supabase } from "@/integrations/supabase/client";
 import type { Database, Json } from "@/integrations/supabase/types";
 import type { SupabaseClient } from "@supabase/supabase-js";
-import type { VtCity, VtImportKind, VtPeriod } from "@/lib/vt-revisitas";
+import type { VtCity, VtPeriod, VtWriteKind } from "@/lib/vt-revisitas";
 
 // Scope the local schema extension to this module until the next generated type refresh.
 type VtDatabase = Omit<Database, "public"> & {
@@ -62,7 +62,7 @@ export async function readVtHistory(city: VtCity, signal?: AbortSignal) {
 
 export async function writeVtPeriod(
   period: Pick<VtPeriod, "city" | "period" | "revision">,
-  kind: VtImportKind | "close",
+  kind: VtWriteKind,
   payload: unknown,
 ) {
   const { data, error } = await client.rpc("vt_revisita_write", {

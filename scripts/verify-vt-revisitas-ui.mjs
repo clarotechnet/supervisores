@@ -64,7 +64,7 @@ try {
     ["ZA01", "Pessoa da Adesão", "Fortaleza", "Adesão/Serviços"],
     ["ZN1", "Outro Teste", "Natal", "Visita técnica"],
     ["ZN2", "Segundo Teste", "Natal", "Visita técnica"],
-    ...Array.from({ length: 8 }, (_, i) => [
+    ...Array.from({ length: 15 }, (_, i) => [
       `ZX${i}`,
       `Técnico Teste ${i + 3}`,
       "Natal",
@@ -97,11 +97,17 @@ try {
     export const vtErrorMessage = (e)=>e.message;
     export async function writeVtPeriod(scope,kind,payload) {
       const key=scope.city+':'+scope.period.slice(0,7);
-      let row=ledger.get(key) ?? {...scope,orders:[],days:[],entries:[],sources:{},closed_at:null,snapshot:null};
+      let row=ledger.get(key) ?? {...scope,orders:[],days:[],entries:[],sources:{},closed_at:null,snapshot:null,payment_exclusions:{}};
       if (row.closed_at || row.revision!==scope.revision) throw Error('Competência fechada ou revisão desatualizada');
       if (kind==='close') {
         globalThis.vtQaClosedPayments=structuredClone(payload.payments);
         row={...row,closed_at:'2026-11-19T15:00:00Z',snapshot:payload};
+      }
+      else if (kind==='payment-exclusion') {
+        const exclusions={...row.payment_exclusions};
+        if (payload.reason===null) delete exclusions[payload.login];
+        else exclusions[payload.login]=payload.reason;
+        row={...row,payment_exclusions:exclusions};
       }
       else row={...row,[kind]:[...new Map([...row[kind],...payload.rows].map(r=>[r.id,r])).values()],sources:{...row.sources,[kind]:{file:payload.file,count:payload.rows.length,at:'2026-11-19T15:00:00Z'}}};
       ledger.set(key,{...row,revision:row.revision+1});
@@ -224,7 +230,7 @@ try {
     ["15/11/2026", "N3", "NW5", "5", "Outro Teste", "Natal", 517, "L NOVA"],
     ["16/11/2026", "N3", "NW6", "6", "Outro Teste", "Natal", 517, "LAGOA NOVA"],
     ["16/11/2026", "N4", "NW7", "7", "Segundo Teste", "Natal", 302, "LAGOA NOVA"],
-    ...Array.from({ length: 8 }, (_, index) => [
+    ...Array.from({ length: 15 }, (_, index) => [
       "16/11/2026",
       `X${index}`,
       `WX${index}`,
@@ -265,11 +271,9 @@ try {
     await page.getByRole("alertdialog").waitFor({ state: "hidden" });
     await page.getByText(/Importação concluída/).waitFor();
   }
-  async function exportReport(format, nameCheck) {
+  async function exportFile(button, nameCheck) {
     const event = page.waitForEvent("download", { timeout: 30000 });
-    await page
-      .getByRole("button", { name: `Exportar ${format.toUpperCase()}`, exact: true })
-      .click();
+    await button.click();
     const download = await event;
     const filename = download.suggestedFilename();
     assert.match(filename, nameCheck);
@@ -277,6 +281,11 @@ try {
     await download.saveAs(target);
     return target;
   }
+  const exportReport = (format, nameCheck) =>
+    exportFile(
+      page.getByRole("button", { name: `Exportar ${format.toUpperCase()}`, exact: true }),
+      nameCheck,
+    );
   await upload(os, "Importar O.S.", true);
   await page.locator('[data-vt-chart="totals"] .recharts-line-curve').first().waitFor();
   await page.locator('[data-vt-chart="revisits"] .recharts-line-dot').first().waitFor();
@@ -347,14 +356,14 @@ try {
     await page.getByRole("button", { name: /^O\.S\. produtivas/ }).getAttribute("aria-pressed"),
     "true",
   );
-  assert.equal(await page.getByRole("row").count(), 5);
+  assert.equal(await page.getByRole("row").count(), 2); // expurgadas não contam como produtivas
   await page.getByRole("button", { name: /^O\.S\. no recorte/ }).click();
   assert.equal(await classification.inputValue(), "all");
   await page.getByLabel("Técnico", { exact: true }).selectOption("Z20");
   assert.equal(await page.getByRole("row").count(), 2);
   await page.getByRole("button", { name: "Limpar filtros", exact: true }).click();
   await upload(sheetReview, "Importar O.S.", false, true);
-  await page.getByText(/1 O\.S\. do recorte com classificação importada do Sheets/).waitFor();
+  await page.getByText(/1 O\.S\. do recorte têm classificação informada no XLSX/).waitFor();
   assert.match(
     await page.getByRole("button", { name: /^Revisitas produtivas/ }).innerText(),
     /\b0$/,
@@ -400,6 +409,33 @@ try {
   assert.match(await page.getByRole("row").last().innerText(), /Maria Ana de Lima Teste/);
   await page.getByLabel("Técnico", { exact: true }).selectOption("");
   await open("Pagamentos");
+  const editBia = page.getByRole("button", {
+    name: "Editar pagamento de Bia Lope Santos",
+    exact: true,
+  });
+  const reason = page.getByLabel("Motivo do não pagamento", { exact: true });
+  const markNoPayment = page.getByRole("button", { name: "Marcar como não pagar", exact: true });
+  await editBia.click();
+  assert.equal(await markNoPayment.isDisabled(), true);
+  await reason.fill("Férias");
+  await markNoPayment.click();
+  await page.getByRole("dialog").waitFor({ state: "hidden" });
+  await bia.getByText("R$ 0,00", { exact: true }).last().waitFor();
+  assert.match(await bia.innerText(), /Sem pagamento: Férias/);
+  assert.match(await bia.innerText(), /R\$\s180,00/); // base calculada preservada
+  await page.reload();
+  await mountPanel();
+  await open("Pagamentos");
+  await bia.getByText(/Sem pagamento: Férias/).waitFor();
+  await editBia.click();
+  assert.equal(await reason.inputValue(), "Férias");
+  await page.getByRole("button", { name: "Voltar ao cálculo normal", exact: true }).click();
+  await page.getByRole("dialog").waitFor({ state: "hidden" });
+  assert.doesNotMatch(await bia.innerText(), /Sem pagamento/);
+  await editBia.click();
+  await reason.fill("Férias");
+  await markNoPayment.click();
+  await page.getByRole("dialog").waitFor({ state: "hidden" });
   await page.getByLabel("Conferi as regras e os resultados desta cidade.").check();
   await page.getByRole("button", { name: "Fechar período", exact: true }).click();
   await page.getByRole("button", { name: "Confirmar fechamento", exact: true }).click();
@@ -413,7 +449,12 @@ try {
       ["Z10", 0],
     ],
   );
+  assert.equal(closedPayments[0].total, 0);
+  assert.equal(closedPayments[0].nonPaymentReason, "Férias");
+  assert.equal(closedPayments[1].total, 24000);
   assert.match(await bia.innerText(), /Bia Lope Santos/);
+  assert.match(await bia.innerText(), /Sem pagamento: Férias/);
+  assert.equal(await editBia.count(), 0);
   assert.equal(await page.getByLabel("Vincular Bia Lopes", { exact: true }).count(), 0);
   assert.equal(
     await page.getByRole("button", { name: "Importar O.S.", exact: true }).isDisabled(),
@@ -421,6 +462,29 @@ try {
   );
   const paymentScreenshot = join(scratch, "vt-revisitas-pagamentos.png");
   await page.screenshot({ path: paymentScreenshot, fullPage: true });
+  const paymentExports = page.getByRole("group", { name: "Exportar fechamento" });
+  const paymentPrefix =
+    /technet-fechamento-pagamento-revisitas-vt-fortaleza-2026-11\.(pdf|png|xlsx)$/;
+  const paymentPdf = await exportFile(
+    paymentExports.getByRole("button", { name: "PDF", exact: true }),
+    paymentPrefix,
+  );
+  assert.equal((await PDFDocument.load(await readFile(paymentPdf))).getPageCount(), 1);
+  const paymentPng = await exportFile(
+    paymentExports.getByRole("button", { name: "Imagem PNG", exact: true }),
+    paymentPrefix,
+  );
+  assert.equal((await readFile(paymentPng)).subarray(1, 4).toString(), "PNG");
+  const paymentXlsx = await exportFile(
+    paymentExports.getByRole("button", { name: "Excel (.xlsx)", exact: true }),
+    paymentPrefix,
+  );
+  const paymentBook = new ExcelJS.Workbook();
+  await paymentBook.xlsx.readFile(paymentXlsx);
+  const paymentSheet = paymentBook.getWorksheet("Fechamento");
+  assert.equal(paymentSheet.getCell("I5").value, 240);
+  assert.equal(paymentSheet.getCell("I8").value, 0);
+  assert.equal(paymentSheet.getCell("J8").value, "Férias");
   await page.getByLabel("Cidade", { exact: true }).selectOption("natal");
   await upload(ntl, "Importar O.S.");
   await open("Gráficos");
@@ -435,14 +499,37 @@ try {
   );
   const chartScreenshot = join(scratch, "vt-revisitas-graficos.png");
   await page.screenshot({ path: chartScreenshot, fullPage: true });
+  await page.evaluate(() => {
+    const observer = new MutationObserver(() => {
+      const report = document.querySelector("[data-vt-report-page]");
+      if (!report) return;
+      const headings = [...report.querySelectorAll("h2")];
+      const ranking = headings
+        .find((h) => h.textContent === "Produtividade por técnico")
+        ?.closest("section");
+      const map = headings
+        .find((h) => h.textContent.startsWith("Mapa de calor"))
+        ?.closest("section");
+      if (!ranking || !map) return;
+      globalThis.vtQaReportLayout = {
+        technicians: ranking.querySelectorAll("li").length,
+        mapBelow: map.getBoundingClientRect().top >= ranking.getBoundingClientRect().bottom,
+      };
+      observer.disconnect();
+    });
+    observer.observe(document.body, { childList: true, subtree: true });
+  });
   const pngReport = await exportReport("png", /technet-revisitas-natal-2026-11\.png/);
   const pngBytes = await readFile(pngReport);
   assert.equal(pngBytes.subarray(1, 4).toString(), "PNG");
   assert.equal(pngBytes.readUInt32BE(16), 2240);
-  assert.ok(pngBytes.readUInt32BE(20) > 1800); // includes the continuation of the ranking
+  assert.deepEqual(await page.evaluate(() => globalThis.vtQaReportLayout), {
+    technicians: 17,
+    mapBelow: true,
+  });
   const cityPdfReport = await exportReport("pdf", /technet-revisitas-natal-2026-11\.pdf/);
   const cityPdf = await PDFDocument.load(await readFile(cityPdfReport));
-  assert.equal(cityPdf.getPageCount(), 2);
+  assert.equal(cityPdf.getPageCount(), 1);
 
   await page.getByRole("button", { name: "Ver técnico Outro Teste", exact: true }).click();
   await page.locator('[data-vt-chart="technician"] .recharts-line-dot').first().waitFor();
@@ -503,6 +590,9 @@ try {
         pngReport,
         pdfReport,
         cityPdfReport,
+        paymentPdf,
+        paymentPng,
+        paymentXlsx,
         interceptedTiles: tiles,
         externalRequests: outside,
       },

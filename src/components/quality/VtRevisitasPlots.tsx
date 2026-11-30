@@ -135,17 +135,19 @@ export function VtProductivityRows({
   rows,
   max,
   onTechnician,
+  report = false,
 }: {
   rows: VtChartModel["ranking"];
   max: number;
   onTechnician?: (login: string) => void;
+  report?: boolean;
 }) {
   return (
-    <ul className="space-y-1 text-xs">
+    <ul className={report ? "space-y-0.5 text-xs" : "space-y-1 text-xs"}>
       {rows.map(({ id, name, productive }) => {
         const contents = (
           <>
-            <span className="min-w-0 truncate" title={name}>
+            <span className={report ? "min-w-0 break-words" : "min-w-0 truncate"} title={name}>
               {name}
             </span>
             <span className="h-2.5 overflow-hidden rounded-sm bg-muted" aria-hidden="true">
@@ -159,8 +161,11 @@ export function VtProductivityRows({
             </strong>
           </>
         );
-        const rowClass =
-          "grid w-full grid-cols-[minmax(0,1fr)_minmax(40px,1fr)_minmax(2.4em,auto)] items-center gap-2 px-2 py-1 text-left";
+        const rowClass = `grid w-full items-center gap-2 px-2 text-left ${
+          report
+            ? "grid-cols-[minmax(0,1.5fr)_minmax(40px,1fr)_minmax(2.4em,auto)] py-0.5"
+            : "grid-cols-[minmax(0,1fr)_minmax(40px,1fr)_minmax(2.4em,auto)] py-1"
+        }`;
         return (
           <li key={id}>
             {onTechnician ? (
