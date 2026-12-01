@@ -115,3 +115,160 @@ Deno.test(
     }
   },
 );
+
+Deno.test(
+  "frentes cadastradas vinculam e atualizam somente a aba e a competência exatas",
+  async () => {
+    const spreadsheetId = "ID_SINTETICO_ESCALAS_NATAL";
+    const month = "2026-12-01";
+    const revision = "2026-12-01T12:00:00.000Z";
+    const title = "Estoque Natal DEZ 26";
+    const linked = {
+      city: "natal",
+      schedule_month: month,
+      spreadsheet_id: spreadsheetId,
+      sheet_id: 17,
+      updated_at: revision,
+    };
+    const envValues: Record<string, string> = {
+      SUPABASE_URL: "https://fixture.invalid",
+      SUPABASE_SERVICE_ROLE_KEY: "fixture",
+      GOOGLE_CLIENT_ID: "fixture",
+      GOOGLE_CLIENT_SECRET: "fixture",
+      GOOGLE_REFRESH_TOKEN: "fixture",
+      GOOGLE_SHEETS_RN_MAIN_ID: spreadsheetId,
+      GOOGLE_SHEETS_CE_ID: "ID_SINTETICO_ESCALAS_FORTALEZA",
+    };
+    const previous = Object.keys(envValues).map((key) => [key, Deno.env.get(key)] as const);
+    for (const [key, value] of Object.entries(envValues)) Deno.env.set(key, value);
+    mock.role = "admin";
+    mock.status = "active";
+    mock.authenticated = true;
+    mock.rpcError = null;
+    mock.queryError = null;
+    mock.rpcCalls = [];
+    mock.mutationCalls = [];
+    mock.queryCalls = [];
+    const fetch = globalThis.fetch;
+    let googleCalls = 0;
+    let openedTabs: string[] = [];
+    let sourceMonth = month;
+    globalThis.fetch = (async (url, init) => {
+      const address = String(url);
+      googleCalls++;
+      if (address.includes("oauth2.googleapis.com/token")) {
+        return Response.json({ access_token: "fixture" });
+      }
+      assert(!init?.method || init.method === "GET", "vínculo tentou alterar o Google");
+      assert(
+        address.includes("sheets.googleapis.com/v4/spreadsheets/" + spreadsheetId),
+        "planilha errada",
+      );
+      if (address.includes("/values/")) {
+        openedTabs.push(decodeURIComponent(address));
+        return Response.json({
+          values: [
+            ["Mês-ano:", sourceMonth, "", "", ""],
+            ["Login", "Nome", "Função", "1", "2"],
+            ["FORA TOA", "Pessoa teste A", "", "M. 1", "Folga"],
+            ["FORA TOA", "Pessoa teste B", "Coordenador", "M. 2", "M. 1"],
+            ["", "Validação", "", 2, 1],
+          ],
+        });
+      }
+      return Response.json({
+        properties: { title: "Escalas RN" },
+        sheets: [
+          { properties: { title: "Estoque rascunho DEZ 26", sheetId: 5 } },
+          { properties: { title, sheetId: 17 } },
+          { properties: { title: "Dezembro 26 Adesão-Serviço", sheetId: 19 } },
+        ],
+      });
+    }) as typeof globalThis.fetch;
+
+    const call = (body: Record<string, unknown>) =>
+      handler(
+        new Request("https://fixture.invalid", {
+          method: "POST",
+          headers: { Authorization: "Bearer fixture", "Content-Type": "application/json" },
+          body: JSON.stringify({ city: "natal", scheduleMonth: month, ...body }),
+        }),
+      );
+    const linkRequest = {
+      action: "link-front",
+      label: "Estoque",
+      sheetUrl: "https://docs.google.com/spreadsheets/d/" + spreadsheetId + "/edit#gid=17",
+    };
+    try {
+      mock.role = "supervisor";
+      assert((await call(linkRequest)).status === 403, "supervisor cadastrou frente");
+      assert(googleCalls === 0 && mock.rpcCalls.length === 0, "fez requisição sem permissão");
+      mock.role = "admin";
+      assert(
+        (await call({ ...linkRequest, city: "fortaleza" })).status === 400,
+        "aceitou outra planilha",
+      );
+      assert(googleCalls === 0, "consultou a planilha errada");
+      assert(
+        (await call({ ...linkRequest, sheetUrl: linkRequest.sheetUrl.replace("gid=17", "gid=19") }))
+          .status === 400,
+        "aceitou aba da Adesão",
+      );
+      assert(openedTabs.length === 0, "leu dados de uma aba de frente padrão");
+      const linkedResult = await call(linkRequest);
+      assert(
+        linkedResult.status === 200 && (await linkedResult.json()).front === "estoque",
+        "não vinculou a frente",
+      );
+      assert(mock.rpcCalls[0]?.name === "schedule_link_custom_front", "RPC de vínculo ausente");
+      assert(mock.rpcCalls[0]?.args.p_sheet_id === 17, "gid errado");
+      assert(!mock.mutationCalls.length, "cadastrar já importou a escala");
+      assert(
+        openedTabs.every((item) => item.includes(title)),
+        "leu aba que não foi pedida",
+      );
+
+      openedTabs = [];
+      mock.rowsByTable.schedule_custom_front_links = null;
+      const callsBefore = googleCalls;
+      assert(
+        (await call({ front: "estoque", scheduleMonth: "2027-01" })).status === 404,
+        "importou mês não vinculado",
+      );
+      assert(googleCalls === callsBefore, "consultou o Google sem vínculo");
+      mock.rowsByTable.schedule_custom_front_links = linked;
+      const response = await call({ front: "estoque" });
+      assert(
+        response.status === 200 && (await response.json()).employeeCount === 2,
+        "não importou o Estoque",
+      );
+      const saved = mock.rpcCalls.find(
+        (entry) => entry.name === "schedule_apply_custom_front_sync",
+      );
+      assert(
+        saved?.args.p_expected_updated_at === revision && saved.args.p_month === month,
+        "escopo ou revisão não validada",
+      );
+      const payload = saved.args.p_payload as Payload;
+      assert(
+        payload.people.length === 2 && payload.people.every((person) => !person.login),
+        "sem login uniu cadastros",
+      );
+      assert(openedTabs.length === 1 && openedTabs[0]?.includes(title), "leu mais de uma aba");
+      sourceMonth = "01/01/2027";
+      assert((await call({ front: "estoque" })).status === 400, "aceitou aba de outro mês");
+      assert(
+        mock.rpcCalls.filter((entry) => entry.name === "schedule_apply_custom_front_sync")
+          .length === 1,
+        "gravou após mudança do mês",
+      );
+    } finally {
+      globalThis.fetch = fetch;
+      for (const [key, value] of previous) {
+        if (value === undefined) Deno.env.delete(key);
+        else Deno.env.set(key, value);
+      }
+      delete mock.rowsByTable.schedule_custom_front_links;
+    }
+  },
+);

@@ -15,9 +15,12 @@ import {
 import { ScheduleOfficialEditDialog } from "@/components/ScheduleOfficialEditDialog";
 import { ScheduleToaDialog } from "@/components/ScheduleToaDialog";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useQuery } from "@tanstack/react-query";
 import { createFileRoute } from "@tanstack/react-router";
 import {
   CalendarDays,
+  ExternalLink,
+  FolderPlus,
   MoreHorizontal,
   Pencil,
   FileSpreadsheet,
@@ -35,6 +38,7 @@ import {
 import { toast } from "sonner";
 import { AppShell } from "@/components/AppShell";
 import { ScheduleDateNoteDialog } from "@/components/ScheduleDateNoteDialog";
+import { ScheduleFrontLinkDialog } from "@/components/ScheduleFrontLinkDialog";
 import { ScheduleSuggestionsDialog } from "@/components/ScheduleSuggestionsDialog";
 import { ScheduleGeneratorDialog } from "@/components/ScheduleGeneratorDialog";
 import { ScheduleOperationalDialog } from "@/components/ScheduleOperationalDialog";
@@ -84,6 +88,7 @@ import {
 import {
   deleteScheduleUpload,
   deleteScheduleDateNote,
+  fetchScheduleCustomFronts,
   fetchScheduleDateNotes,
   fetchScheduleUpload,
   fetchScheduleUploadSummaries,
@@ -91,6 +96,13 @@ import {
   saveScheduleUpload,
   syncScheduleFromSheets,
 } from "@/services/schedules";
+import {
+  CUSTOM_SCHEDULE_SOURCE,
+  scheduleCustomLink,
+  scheduleCustomOptions,
+  scheduleCustomTabUrl,
+  type ScheduleCustomFront,
+} from "@/lib/schedule-custom-front";
 import { cn } from "@/lib/utils";
 import { todayKey } from "@/lib/date-utils";
 import { canManageSchedulesForRole } from "@/lib/access";
@@ -139,6 +151,8 @@ function sectorLabel(value: string): string {
   return SCHEDULE_SECTOR_OPTIONS.find((option) => option.value === value)?.label ?? value;
 }
 
+const EMPTY_CUSTOM_FRONTS: ScheduleCustomFront[] = [];
+
 function SchedulesPage() {
   const { profile, isAdmin, isController } = useAuth();
   const [summaries, setSummaries] = useState<ScheduleUploadSummary[]>([]);
@@ -162,6 +176,7 @@ function SchedulesPage() {
   const onDutyOnly = dutyScope !== null;
   const [dutyDateChoice, setDutyDateChoice] = useState("");
   const [importOpen, setImportOpen] = useState(false);
+  const [frontLinkOpen, setFrontLinkOpen] = useState(false);
   const [toaOpen, setToaOpen] = useState(false);
   const [suggestionsOpen, setSuggestionsOpen] = useState(false);
   const [generatorOpen, setGeneratorOpen] = useState(false);
@@ -180,6 +195,13 @@ function SchedulesPage() {
   const scopeAccess = useControlScheduleAccess(profile?.id, isAdmin, city, sector);
   const canManageSchedules = profile ? canManageSchedulesForRole(profile.role, sector) : false;
   const canUseSuggestions = (isAdmin || isController) && scopeAccess.allowed;
+  const frontCatalog = useQuery({
+    queryKey: ["schedule-custom-fronts", profile?.id],
+    queryFn: fetchScheduleCustomFronts,
+    enabled: !!profile?.id,
+    retry: false,
+  });
+  const customFronts = frontCatalog.data ?? EMPTY_CUSTOM_FRONTS;
 
   useEffect(() => {
     if (scopeAccess.allowed) return;
@@ -228,6 +250,10 @@ function SchedulesPage() {
   const selectedSummary = summaries.find(
     (item) => item.city === city && item.sector === sector && item.schedule_month === month,
   );
+  const customFront = customFronts.find((front) => front.sector === sector);
+  const isCustomFront = !!customFront || selectedSummary?.source_file === CUSTOM_SCHEDULE_SOURCE;
+  const customLink = scheduleCustomLink(customFront, city, month);
+  const activeSectorLabel = customFront?.label ?? sectorLabel(sector);
   // O mês selecionado é o destino da geração; a base vem do mês anterior.
   const previousMonth = (() => {
     if (!month) return "";
@@ -278,15 +304,21 @@ function SchedulesPage() {
   }, [selectedSummaryId, selectedSummaryVersion]);
 
   const frontOptions = useMemo(() => {
-    const options = [...scheduleFrontOptionsForCity(city)];
+    const options = [
+      ...scheduleFrontOptionsForCity(city),
+      ...scheduleCustomOptions(customFronts, city),
+    ];
     const known = new Set(options.map((option) => option.value));
     for (const item of summaries) {
       if (item.city !== city || known.has(item.sector)) continue;
-      options.push({ value: item.sector, label: sectorLabel(item.sector) });
+      const label =
+        customFronts.find((front) => front.sector === item.sector)?.label ??
+        sectorLabel(item.sector);
+      options.push({ value: item.sector, label });
       known.add(item.sector);
     }
     return options;
-  }, [city, summaries]);
+  }, [city, summaries, customFronts]);
 
   const dutyDate = scheduleDutyDate(month, dutyDateChoice, todayKey());
   const monthDates = useMemo(() => scheduleMonthDates(month), [month]);
@@ -333,7 +365,16 @@ function SchedulesPage() {
   function chooseSector(value: string) {
     setSector(value);
     const next = summaries.find((item) => item.city === city && item.sector === value);
-    setMonth(next?.schedule_month ?? currentScheduleMonth());
+    const links = customFronts
+      .find((front) => front.sector === value)
+      ?.links.filter((link) => link.city === city);
+    if (links?.some((link) => link.schedule_month === month)) return;
+    const newestLink =
+      links?.reduce(
+        (latest, link) => (link.schedule_month > latest ? link.schedule_month : latest),
+        "",
+      ) ?? "";
+    setMonth([next?.schedule_month ?? "", newestLink].sort().at(-1) || currentScheduleMonth());
   }
 
   async function updateFromSheets() {
@@ -345,7 +386,7 @@ function SchedulesPage() {
     try {
       // First prefer the specific operational spreadsheet linked to this period.
       // Legacy schedule-sync still serves the old fixed-ID Google Sheets.
-      const operational = await latestOperationalSource(city, sector, month);
+      const operational = isCustomFront ? null : await latestOperationalSource(city, sector, month);
       if (operational) {
         const result = await syncOperationalSheet(operational.id);
         setOperationalRefreshKey((x) => x + 1);
@@ -401,7 +442,7 @@ function SchedulesPage() {
 
   async function removeCurrentSchedule() {
     if (!selectedSummary || !canManageSchedules) return;
-    const scope = `${cityLabel(selectedSummary.city)} · ${sectorLabel(selectedSummary.sector)} · ${monthLabel(selectedSummary.schedule_month)}`;
+    const scope = `${cityLabel(selectedSummary.city)} · ${activeSectorLabel} · ${monthLabel(selectedSummary.schedule_month)}`;
     if (!window.confirm(`Excluir a escala de ${scope}? Esta ação não pode ser desfeita.`)) return;
     try {
       await deleteScheduleUpload(selectedSummary.id);
@@ -514,7 +555,7 @@ function SchedulesPage() {
             <div>
               <h1>Escala da equipe</h1>
               <p>
-                {cityLabel(city)} · {sectorLabel(sector)}
+                {cityLabel(city)} · {activeSectorLabel}
                 {month && (
                   <>
                     {" "}
@@ -535,7 +576,14 @@ function SchedulesPage() {
                 <Button
                   size="sm"
                   onClick={() => void updateFromSheets()}
-                  disabled={syncingSheets || loading || !city || !sector || !month}
+                  disabled={
+                    syncingSheets ||
+                    loading ||
+                    !city ||
+                    !sector ||
+                    !month ||
+                    (isCustomFront && !customLink)
+                  }
                 >
                   {syncingSheets ? (
                     <Loader2 className="size-3.5 animate-spin" />
@@ -544,15 +592,17 @@ function SchedulesPage() {
                   )}
                   <span>{syncingSheets ? "Atualizando..." : "Atualizar via API"}</span>
                 </Button>
-                <Button
-                  size="sm"
-                  variant="outline"
-                  onClick={() => setGeneratorOpen(true)}
-                  disabled={loading || syncingSheets || !city || !sector || !month}
-                >
-                  <Sparkles className="size-3.5" />
-                  <span>Gerar prévia 5x2</span>
-                </Button>
+                {!isCustomFront && (
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    onClick={() => setGeneratorOpen(true)}
+                    disabled={loading || syncingSheets || !city || !sector || !month}
+                  >
+                    <Sparkles className="size-3.5" />
+                    <span>Gerar prévia 5x2</span>
+                  </Button>
+                )}
               </>
             )}
             {scopeAccess.allowed &&
@@ -563,7 +613,7 @@ function SchedulesPage() {
                   people={schedule.payload.people}
                   month={schedule.schedule_month}
                   city={cityLabel(city)}
-                  sector={sectorLabel(sector)}
+                  sector={activeSectorLabel}
                   notes={dateNotes}
                   filterDescription="Escala completa da equipe"
                 />
@@ -577,9 +627,18 @@ function SchedulesPage() {
                   </Button>
                 </DropdownMenuTrigger>
                 <DropdownMenuContent align="end" className="min-w-56">
+                  {isAdmin && (
+                    <DropdownMenuItem
+                      disabled={syncingSheets}
+                      onSelect={() => setFrontLinkOpen(true)}
+                    >
+                      <FolderPlus className="size-4" />
+                      Cadastrar frente
+                    </DropdownMenuItem>
+                  )}
                   {canManageSchedules && (
                     <>
-                      {schedule?.source_file.startsWith("Google Sheets") && (
+                      {!isCustomFront && schedule?.source_file.startsWith("Google Sheets") && (
                         <DropdownMenuItem
                           disabled={syncingSheets || loadingSchedule}
                           onSelect={() => setOfficialEditOpen(true)}
@@ -588,13 +647,15 @@ function SchedulesPage() {
                           Editar escala oficial
                         </DropdownMenuItem>
                       )}
-                      <DropdownMenuItem
-                        disabled={!city || !sector || !month}
-                        onSelect={() => setOperationalOpen(true)}
-                      >
-                        <History className="size-4" />
-                        Escala editável e histórico
-                      </DropdownMenuItem>
+                      {!isCustomFront && (
+                        <DropdownMenuItem
+                          disabled={!city || !sector || !month}
+                          onSelect={() => setOperationalOpen(true)}
+                        >
+                          <History className="size-4" />
+                          Escala editável e histórico
+                        </DropdownMenuItem>
+                      )}
                       <DropdownMenuItem
                         disabled={exportingReport || !schedule}
                         onSelect={() => void exportExcelReport()}
@@ -602,25 +663,29 @@ function SchedulesPage() {
                         <FileSpreadsheet className="size-4" />
                         {exportingReport ? "Gerando relatório..." : "Relatório Excel"}
                       </DropdownMenuItem>
-                      <DropdownMenuItem
-                        disabled={
-                          !scopeAccess.allowed ||
-                          loadingSchedule ||
-                          !schedule ||
-                          schedule.id !== selectedSummaryId
-                        }
-                        onSelect={() => setToaOpen(true)}
-                      >
-                        <FileSpreadsheet className="size-4" />
-                        Gerar compilado TOA
-                      </DropdownMenuItem>
-                      <DropdownMenuItem
-                        disabled={syncingSheets || exportingReport}
-                        onSelect={() => setImportOpen(true)}
-                      >
-                        <Upload className="size-4" />
-                        Importar Excel
-                      </DropdownMenuItem>
+                      {!isCustomFront && (
+                        <>
+                          <DropdownMenuItem
+                            disabled={
+                              !scopeAccess.allowed ||
+                              loadingSchedule ||
+                              !schedule ||
+                              schedule.id !== selectedSummaryId
+                            }
+                            onSelect={() => setToaOpen(true)}
+                          >
+                            <FileSpreadsheet className="size-4" />
+                            Gerar compilado TOA
+                          </DropdownMenuItem>
+                          <DropdownMenuItem
+                            disabled={syncingSheets || exportingReport}
+                            onSelect={() => setImportOpen(true)}
+                          >
+                            <Upload className="size-4" />
+                            Importar Excel
+                          </DropdownMenuItem>
+                        </>
+                      )}
                     </>
                   )}
                   {canUseSuggestions && (
@@ -685,7 +750,27 @@ function SchedulesPage() {
             />
           </div>
         </section>
+        {scopeAccess.allowed && isCustomFront && month && (
+          <div className="schedule-source-wrapper flex flex-wrap items-center justify-between gap-2 rounded-lg border border-border p-3 text-xs">
+            <span>
+              {customLink
+                ? "Aba do Google Sheets vinculada a esta cidade e mês."
+                : "Nenhuma aba do Google Sheets vinculada a esta cidade e mês."}
+            </span>
+            {customLink && isAdmin && (
+              <a
+                className="inline-flex items-center gap-1 font-medium text-primary underline"
+                href={scheduleCustomTabUrl(customLink)}
+                target="_blank"
+                rel="noreferrer"
+              >
+                Abrir aba no Sheets <ExternalLink className="size-3" />
+              </a>
+            )}
+          </div>
+        )}
         {scopeAccess.allowed &&
+          !isCustomFront &&
           city &&
           sector &&
           month &&
@@ -718,6 +803,23 @@ function SchedulesPage() {
             />
           ) : loading ? (
             <LoadingCard label="Carregando escalas..." />
+          ) : isCustomFront && !selectedSummary ? (
+            <section className="schedule-empty">
+              <CalendarDays className="size-8" />
+              <h2>Nenhuma escala importada neste filtro</h2>
+              <p>
+                {customLink && canManageSchedules
+                  ? "Use Atualizar via API para trazer a escala da aba vinculada."
+                  : !customLink && isAdmin
+                    ? "Vincule a aba da cidade e do mês antes de atualizar."
+                    : "Aguarde a importação ou selecione outro mês."}
+              </p>
+              {!customLink && isAdmin && (
+                <Button variant="outline" onClick={() => setFrontLinkOpen(true)}>
+                  <FolderPlus className="size-4" /> Vincular aba
+                </Button>
+              )}
+            </section>
           ) : summaries.length === 0 ? (
             <EmptySchedule
               {...(canManageSchedules ? { onImport: () => setImportOpen(true) } : {})}
@@ -747,7 +849,7 @@ function SchedulesPage() {
               key={schedule.id}
               schedule={schedule}
               city={cityLabel(city)}
-              sector={sectorLabel(sector)}
+              sector={activeSectorLabel}
               people={eligiblePeople}
               selectedNames={visibleSelectedNames}
               onSelectionChange={choosePeople}
@@ -763,6 +865,37 @@ function SchedulesPage() {
           )}
         </div>
       </div>
+      {isAdmin && frontLinkOpen && (
+        <ScheduleFrontLinkDialog
+          initialCity={city}
+          initialSector={sector}
+          initialMonth={month || currentScheduleMonth()}
+          fronts={customFronts}
+          unavailable={
+            frontCatalog.isPending
+              ? "Carregando o cadastro de frentes…"
+              : frontCatalog.isError
+                ? "Não foi possível carregar o cadastro. Recarregue a página e tente novamente."
+                : frontCatalog.data === null
+                  ? "O cadastro de frentes ainda não foi instalado neste ambiente."
+                  : ""
+          }
+          onClose={() => setFrontLinkOpen(false)}
+          onLinked={(saved) => {
+            setFrontLinkOpen(false);
+            void frontCatalog.refetch().then(({ data }) => {
+              if (!data?.some((front) => front.sector === saved.front)) {
+                toast.success("Vínculo salvo. Recarregue a página para selecionar a frente.");
+                return;
+              }
+              setCity(saved.city);
+              setSector(saved.front);
+              setMonth(saved.scheduleMonth);
+              toast.success("Aba vinculada. Use Atualizar via API para importar a escala.");
+            });
+          }}
+        />
+      )}
       {scopeAccess.allowed && schedule && schedule.id === selectedSummaryId && (
         <SchedulePersonDialog
           key={schedule.id + schedule.updated_at}
