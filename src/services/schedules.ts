@@ -1,4 +1,6 @@
 import { supabase } from "@/integrations/supabase/client";
+import type { SupabaseClient } from "@supabase/supabase-js";
+import type { ScheduleCustomFront, ScheduleCustomFrontLink } from "@/lib/schedule-custom-front";
 import type {
   ScheduleDateNote,
   SchedulePayload,
@@ -79,6 +81,49 @@ export interface ScheduleSyncResult {
   sourceSheets: string[];
 }
 
+// Extend the client locally until the generated Supabase schema is refreshed.
+type CustomFrontDatabase = {
+  public: {
+    Tables: {
+      schedule_custom_fronts: {
+        Row: Pick<ScheduleCustomFront, "sector" | "label">;
+        Insert: never;
+        Update: never;
+        Relationships: [];
+      };
+      schedule_custom_front_links: {
+        Row: ScheduleCustomFrontLink & { sector: string; updated_by: string | null };
+        Insert: never;
+        Update: never;
+        Relationships: [
+          {
+            foreignKeyName: "schedule_custom_front_links_sector_fkey";
+            columns: ["sector"];
+            isOneToOne: false;
+            referencedRelation: "schedule_custom_fronts";
+            referencedColumns: ["sector"];
+          },
+        ];
+      };
+    };
+    Views: Record<never, never>;
+    Functions: Record<never, never>;
+  };
+};
+
+export async function fetchScheduleCustomFronts(): Promise<ScheduleCustomFront[] | null> {
+  const catalog = supabase as unknown as SupabaseClient<CustomFrontDatabase>;
+  const { data, error } = await catalog
+    .from("schedule_custom_fronts")
+    .select(
+      "sector,label,links:schedule_custom_front_links(city,schedule_month,spreadsheet_id,sheet_id,updated_at)",
+    )
+    .order("label");
+  if (error && ["42P01", "PGRST205"].includes(error.code)) return null;
+  if (error) throw error;
+  return data ?? [];
+}
+
 async function throwScheduleFunctionError(error: unknown): Promise<never> {
   if (error && typeof error === "object" && "context" in error) {
     const context = (error as { context?: unknown }).context;
@@ -109,6 +154,25 @@ export async function syncScheduleFromSheets(
   });
   if (error) await throwScheduleFunctionError(error);
   return data as ScheduleSyncResult;
+}
+
+export type ScheduleCustomFrontSelection = Pick<
+  ScheduleSyncResult,
+  "city" | "front" | "scheduleMonth"
+>;
+
+export async function linkScheduleCustomFront(input: {
+  city: string;
+  scheduleMonth: string;
+  label: string;
+  sheetUrl: string;
+  expectedUpdatedAt: string | null;
+}): Promise<ScheduleCustomFrontSelection> {
+  const { data, error } = await supabase.functions.invoke("schedule-sync", {
+    body: { action: "link-front", ...input },
+  });
+  if (error) await throwScheduleFunctionError(error);
+  return data as ScheduleCustomFrontSelection;
 }
 
 export async function deleteScheduleUpload(id: string): Promise<void> {

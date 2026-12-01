@@ -1,4 +1,5 @@
 import { parseUpdatedSheet, type Payload } from "./schedule-operational.ts";
+import type { ScheduleCustomTab } from "./schedule-custom-front.ts";
 import {
   fixedRestColumn,
   readFixedRest,
@@ -210,10 +211,15 @@ async function googleJson(url: string, token: string): Promise<unknown> {
 
 async function spreadsheetMeta(spreadsheetId: string, token: string) {
   const url = new URL(`https://sheets.googleapis.com/v4/spreadsheets/${spreadsheetId}`);
-  url.searchParams.set("fields", "properties(title),sheets(properties(sheetId,title,index))");
+  url.searchParams.set(
+    "fields",
+    "properties(title),sheets(properties(sheetId,title,index,hidden))",
+  );
   return (await googleJson(url.toString(), token)) as {
     properties?: { title?: string };
-    sheets?: Array<{ properties?: { title?: string; sheetId?: number; index?: number } }>;
+    sheets?: Array<{
+      properties?: { title?: string; sheetId?: number; index?: number; hidden?: boolean };
+    }>;
   };
 }
 
@@ -381,7 +387,10 @@ export function parseSheet(
   };
 }
 
-export function mergeSheets(parsed: ParsedSheet[], scope?: { city: string; sector: string }) {
+export function mergeSheets(
+  parsed: ParsedSheet[],
+  scope?: { city: string; sector: string; linkedTab?: boolean },
+) {
   const dates = new Set<string>();
   const codes = new Set<string>();
   const people = new Map<string, ParsedSheet["people"][number]>();
@@ -399,11 +408,12 @@ export function mergeSheets(parsed: ParsedSheet[], scope?: { city: string; secto
       // Na Instalação de Fortaleza, Sup. e Sup.VT são rótulos, não logins individuais.
       const loginIsLabel =
         (sharedLogins && login === "FORA TOA") ||
-        (supervisorLabels && /^SUP(?:VT)?$/.test(login.replace(/[.\s]/g, "")));
+        (supervisorLabels && /^SUP(?:VT)?$/.test(login.replace(/[.\s]/g, ""))) ||
+        (scope?.linkedTab && ["FORA TOA", "SEM LOGIN", "-"].includes(login));
       const key =
         !login || loginIsLabel
           ? `NOME:${name}`
-          : sharedLogins
+          : sharedLogins || scope?.linkedTab
             ? JSON.stringify([login, name])
             : `LOGIN:${login}`;
       const current = people.get(key);
@@ -464,6 +474,85 @@ export function validSourceTitle(title: string) {
     !["CADASTRO", "ACESSOS PAINEL"].includes(name)
   );
 }
+
+export class ScheduleLinkedTabError extends Error {}
+
+export function validateLinkedScheduleWorkbook(
+  city: string,
+  tab: ScheduleCustomTab,
+  getEnv: (key: string) => string | undefined = (key) => Deno.env.get(key),
+) {
+  // Only the official main workbook, not the separate Controle RN workbook.
+  const source = CITY_SOURCES[city]?.[0];
+  if (!source) throw new ScheduleLinkedTabError("Cidade inválida para vincular a aba.");
+  const spreadsheetId = getEnv(source.env);
+  if (!spreadsheetId) throw Error("Fonte " + source.label + " não configurada.");
+  if (spreadsheetId !== tab.spreadsheet_id) {
+    throw new ScheduleLinkedTabError(
+      "Use uma aba da planilha oficial de escalas da cidade selecionada.",
+    );
+  }
+  return source;
+}
+
+export function parseLinkedScheduleSheet(rows: unknown[][], title: string, month: string) {
+  if ((periodFromCell(rows[0]?.[1]) || extractPeriod(title)) !== month) {
+    throw new ScheduleLinkedTabError(
+      "A aba vinculada é de outro mês ou não informa a competência.",
+    );
+  }
+  const parsed = parseSheet(rows, title, month);
+  if (!parsed || !parsed.dates.some((date) => date.startsWith(month + "-"))) {
+    throw new ScheduleLinkedTabError(
+      "A aba precisa ter o cabeçalho Nome, os dias do mês e colaboradores com marcações.",
+    );
+  }
+  return parsed;
+}
+
+export async function loadLinkedScheduleSource(
+  city: string,
+  tab: ScheduleCustomTab,
+  month: string,
+  token: string,
+) {
+  const source = validateLinkedScheduleWorkbook(city, tab);
+  const meta = await spreadsheetMeta(tab.spreadsheet_id, token);
+  const sheet = meta.sheets?.find((item) => item.properties?.sheetId === tab.sheet_id)?.properties;
+  if (
+    !sheet?.title ||
+    sheet.hidden ||
+    !validSourceTitle(sheet.title) ||
+    /\bCONTROLE\b/.test(normalized(sheet.title))
+  ) {
+    throw new ScheduleLinkedTabError(
+      "Use uma aba de escala visível que não seja de Controle operacional, cadastro ou acesso.",
+    );
+  }
+  const title = sheet.title;
+  const recognizedFront = identifyFront(title);
+  if (
+    recognizedFront &&
+    Object.entries(CITY_SOURCES).some(([scopeCity, sources]) =>
+      sources.some(
+        (candidate) =>
+          candidate.env === source.env &&
+          sourceAllowsFront(candidate, recognizedFront) &&
+          CITY_FRONTS[scopeCity]?.some((sector) => FRONT_LABELS[sector] === recognizedFront),
+      ),
+    )
+  ) {
+    throw new ScheduleLinkedTabError(
+      "O título da aba também identifica uma frente padrão. Use um nome exclusivo para não misturar as escalas.",
+    );
+  }
+  const rows = await sheetRows(tab.spreadsheet_id, title, token);
+  return {
+    parsed: parseLinkedScheduleSheet(rows, title, month),
+    sourceLabel: text(meta.properties?.title) || source.label,
+  };
+}
+
 export async function loadScheduleSources(
   city: string,
   sector: string,
