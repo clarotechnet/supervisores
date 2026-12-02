@@ -1094,6 +1094,11 @@ export type Database = {
         Args: { p_upload_id: string; p_cancel?: boolean };
         Returns: Json;
       };
+      quality_vt_incremental_manifest: Database["public"]["Functions"]["quality_tc_incremental_manifest"];
+      quality_vt_incremental_page: Database["public"]["Functions"]["quality_tc_incremental_page"];
+      quality_vt_incremental_start: Database["public"]["Functions"]["quality_tc_incremental_start"];
+      quality_vt_incremental_append: Database["public"]["Functions"]["quality_tc_incremental_append"];
+      quality_vt_incremental_finish: Database["public"]["Functions"]["quality_tc_incremental_finish"];
       can_access_schedules: { Args: { _uid: string }; Returns: boolean };
       can_manage_schedules: { Args: { _uid: string }; Returns: boolean };
       is_active_user: { Args: { _uid: string }; Returns: boolean };

@@ -10,6 +10,9 @@ const { chromium } = require("playwright");
 const technicalVisit = process.argv[2] === "technical_visit";
 const sourceKind = technicalVisit ? "technical_visit" : "certification";
 const sourceTable = technicalVisit ? "quality_technical_visit_data" : "quality_certification_data";
+const rpc = technicalVisit ? "quality_vt_incremental" : "quality_tc_incremental";
+const label = technicalVisit ? "Visita Técnica" : "Técnico Certificado";
+const appUrl = process.env.QUALITY_INCREMENTAL_TEST_URL ?? "http://127.0.0.1:5175";
 const routePath = technicalVisit ? "/visita-tecnica" : "/qualidade";
 const browser = await chromium.launch({ channel: "chrome", headless: true });
 try {
@@ -115,8 +118,17 @@ try {
       imports.find((row) => row.id === body.p_import_id).published_at = new Date().toISOString();
       output = null;
     }
-    if (table === "quality_tc_incremental_manifest") output = version;
-    if (table === "quality_tc_incremental_page") {
+    if (
+      table === "quality_tc_incremental_manifest" ||
+      table === "quality_vt_incremental_manifest"
+    ) {
+      output = table === `${rpc}_manifest` ? version : null;
+      if (table === `${rpc}_manifest` && missingMigration) {
+        status = 404;
+        output = { code: "PGRST202", message: "Função não encontrada" };
+      }
+    }
+    if (table === `${rpc}_page`) {
       patchReads++;
       if (staleReadOnce) {
         staleReadOnce = false;
@@ -129,37 +141,36 @@ try {
         output = { records, cursor: after + records.length };
       }
     }
-    if (table === "quality_tc_incremental_start") {
+    if (table === `${rpc}_start`) {
       uploadAttempts++;
       if (missingMigration) {
         status = 404;
         output = { code: "PGRST202", message: "Função não encontrada" };
       } else {
-        assert.equal(technicalVisit, false);
         const id = randomUUID();
         uploads.set(id, { ...body, id, chunks: [] });
         output = id;
       }
     }
-    if (table === "quality_tc_incremental_append") {
+    if (table === `${rpc}_append`) {
       uploads.get(body.p_upload_id).chunks[body.p_chunk_index] = body.p_records;
       output = null;
     }
-    if (table === "quality_tc_incremental_finish") {
+    if (table === `${rpc}_finish`) {
       const upload = uploads.get(body.p_upload_id);
       uploads.delete(body.p_upload_id);
       if (body.p_cancel) output = null;
       else {
         const records = upload.chunks.flat();
         assert.equal(records.length, upload.p_change_count);
-        const base = imports.find((row) => row.kind === "certification");
+        const base = imports.find((row) => row.kind === sourceKind);
         assert.equal(upload.p_base_import_id, version?.manifest.id ?? base.id);
         records.forEach((record) => patches.set(tcRowKey(record), record));
         patchUploads.push(records.length);
         const stamp = new Date().toISOString();
         output = {
           id: upload.id,
-          kind: "certification",
+          kind: sourceKind,
           source_file: upload.p_source_file,
           imported_by: actor,
           created_at: stamp,
@@ -245,7 +256,7 @@ try {
     }
     return rows.join("\r\n");
   }
-  await page.goto(`http://127.0.0.1:5175${routePath}`);
+  await page.goto(`${appUrl}${routePath}`);
   await page.locator("#goTC").waitFor();
   if (technicalVisit) {
     assert.equal(
@@ -315,6 +326,19 @@ try {
     .locator("#referenceTC #fileMeta")
     .getByText("45 registros", { exact: false })
     .waitFor({ state: "attached" });
+  missingMigration = true;
+  await page.locator("#referenceTC #fileInput").setInputFiles({
+    name: "nova-sem-migration.csv",
+    mimeType: "text/csv",
+    buffer: Buffer.from(csv("2026-10-06", "2026-10-06")),
+  });
+  await page
+    .getByText(`A importação incremental de ${label} ainda não foi instalada no banco.`)
+    .first()
+    .waitFor();
+  assert.equal(writes, 0, "No full-copy fallback when the migration is missing");
+  assert.equal(uploadAttempts, 1);
+  missingMigration = false;
   const baselineReads = blockReads;
   async function upload(name, text, heading) {
     await page
@@ -344,18 +368,17 @@ try {
   assert.equal(writes, 2);
   assert.equal(latest().row_count, 60);
   assert.equal(blockReads, baselineReads, "Unchanged bases were unnecessarily re-downloaded");
-  if (!technicalVisit) {
-    assert.deepEqual(patchUploads, [9, 7]);
-    assert.equal(uploadAttempts, 2, "An unchanged file should not even open an upload");
-    assert.equal(imports.filter((row) => row.kind === "certification").length, 1);
-    assert.deepEqual(blocks.find((row) => row.table === sourceTable).records, seed);
-    staleReadOnce = true;
-  }
+  assert.deepEqual(patchUploads, [9, 7]);
+  assert.equal(uploadAttempts, 3, "An unchanged file should not even open an upload");
+  assert.equal(imports.filter((row) => row.kind === sourceKind).length, 1);
+  assert.equal(blocks.filter((row) => row.table === sourceTable).length, 1);
+  assert.deepEqual(blocks.find((row) => row.table === sourceTable).records, seed);
+  staleReadOnce = true;
   const finalRows = await page.evaluate(async (kind) => {
     const { fetchQualityDataset } = await import("/src/services/quality.ts");
     return (await fetchQualityDataset(kind)).snapshot.records;
   }, sourceKind);
-  if (!technicalVisit) assert.equal(patchReads, 2, "A changed version should retry the read");
+  assert.equal(patchReads, 2, "A changed version should retry the read");
   assert.equal(finalRows.filter((row) => row.day === "2026-09-25").length, 1);
   assert.equal(finalRows.find((row) => row.day === "2026-09-25").points, "140");
   assert.equal(finalRows[0].day, "2026-08-22");
@@ -366,31 +389,13 @@ try {
     .locator("#referenceTC #fileMeta")
     .getByText("60 registros", { exact: false })
     .waitFor({ state: "attached" });
-  if (!technicalVisit) {
-    missingMigration = true;
-    await page.locator("#referenceTC #fileInput").setInputFiles({
-      name: "mais-uma-os.csv",
-      mimeType: "text/csv",
-      buffer: Buffer.from(csv("2026-10-21", "2026-10-21")),
-    });
-    await page
-      .getByText(
-        "A importação incremental de Técnico Certificado ainda não foi instalada no banco.",
-      )
-      .first()
-      .waitFor();
-    assert.equal(writes, 2, "No full-copy fallback when the migration is missing");
-  }
   if (technicalVisit) {
     assert.equal(
       JSON.stringify(blocks.find((row) => row.table === "quality_certification_data").records),
       originalQC,
     );
     assert.equal(imports.filter((row) => row.kind === "certification").length, 1);
-    await page.screenshot({
-      path: "C:/Users/Usuario/AppData/Local/Temp/technical-visit-preview.png",
-    });
-    await page.goto("http://127.0.0.1:5175/qualidade");
+    await page.goto(`${appUrl}/qualidade`);
     await page.locator("#goTC").click();
     await page
       .locator("#referenceTC #fileMeta")
@@ -402,12 +407,12 @@ try {
       .first()
       .waitFor();
     role = "supervisor";
-    await page.goto(`http://127.0.0.1:5175${routePath}`);
+    await page.goto(`${appUrl}${routePath}`);
     await page.reload();
     await page.locator("#referenceTC #fileInput").waitFor({ state: "attached" });
     assert.equal(await page.locator("#referenceTC #fileInput").isDisabled(), true);
     role = "controller";
-    await page.goto(`http://127.0.0.1:5175${routePath}`);
+    await page.goto(`${appUrl}${routePath}`);
     await page.waitForURL("**/escalas");
   }
   assert.deepEqual(errors, []);

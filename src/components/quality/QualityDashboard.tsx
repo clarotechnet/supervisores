@@ -21,7 +21,7 @@ import {
   normalizeLogin,
   type QualityLogin,
 } from "@/lib/quality-directory";
-import { importQQ, importTC, normalizeQQSnapshot, parseTC } from "@/lib/quality-import";
+import { importQQ, normalizeQQSnapshot, parseTC } from "@/lib/quality-import";
 import { runTCImportTask } from "@/lib/quality-import-task";
 import {
   mergeQualityRecords,
@@ -248,7 +248,7 @@ export function QualityDashboard({
                 ),
               );
         setImportStage(
-          kind === "certification"
+          kind !== "quebra"
             ? "Gravando apenas os atendimentos novos ou alterados…"
             : "Enviando e publicando os blocos no banco…",
         );
