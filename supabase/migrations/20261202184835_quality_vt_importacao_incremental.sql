@@ -286,5 +286,6 @@ grant execute on function public.quality_vt_incremental_manifest(),
   private.quality_vt_incremental_append(uuid, integer, jsonb), private.quality_vt_incremental_finish(uuid, boolean)
   to authenticated;
 
+
 notify pgrst, 'reload schema';
 commit;
