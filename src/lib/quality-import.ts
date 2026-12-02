@@ -101,12 +101,12 @@ export async function importTC(
     kind,
     (current?.records ?? []) as TCRecord[],
     incoming,
-    kind === "certification" ? (record) => changedRecords.push(record) : undefined,
+    (record) => changedRecords.push(record),
   );
   const files = [...new Set([...((current?.["files"] as string[]) ?? []), file.name])];
   return {
     snapshot: { ...current, records, files },
     report,
-    ...(kind === "certification" && { changedRecords }),
+    changedRecords,
   };
 }

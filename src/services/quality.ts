@@ -2,6 +2,7 @@ import { supabase } from "@/integrations/supabase/client";
 import type { Json } from "@/integrations/supabase/types";
 import { assertQualityRecords, QUALITY_CHUNK_SIZE, QUALITY_PROJECT_REF } from "@/lib/quality";
 import type {
+  CertificationKind,
   QualityImport,
   QualityKind,
   QualityRecord,
@@ -40,12 +41,18 @@ type QualityDatasetOptions = {
   progress?: (progress: QualityLoadProgress) => void;
 };
 type QualityBlocks = Pick<QualityImport, "id" | "chunk_count" | "row_count">;
-type CertificationVersion = {
+type IncrementalQualityVersion = {
   manifest: QualityImport;
   baseline: QualityBlocks | null;
   patch_count: number;
 };
-const TC_PAGE_SIZE = 1000;
+const INCREMENTAL_PAGE_SIZE = 1000;
+const incrementalRpc = {
+  certification: "quality_tc_incremental",
+  technical_visit: "quality_vt_incremental",
+} as const;
+const incrementalLabel = (kind: CertificationKind) =>
+  kind === "technical_visit" ? "Visita Técnica" : "Técnico Certificado";
 const errorCode = (error: unknown) => (error as { code?: string } | null)?.code;
 const missingRpc = (error: unknown) => ["PGRST202", "42883"].includes(errorCode(error) ?? "");
 
@@ -58,8 +65,7 @@ export async function fetchQualityDataset(
     return await readPublishedQualityDataset(kind, options);
   } catch (error) {
     // Patch pages reject an outdated revision instead of combining two different imports.
-    if (kind !== "certification" || errorCode(error) !== "40001" || options.signal?.aborted)
-      throw error;
+    if (kind === "quebra" || errorCode(error) !== "40001" || options.signal?.aborted) throw error;
     return readPublishedQualityDataset(kind, options);
   }
 }
@@ -72,22 +78,27 @@ async function readPublishedQualityDataset(
   const generation = userId ? qualityCacheGeneration(userId) : 0;
   const abort = signal ?? new AbortController().signal;
   progress?.({ stage: "version", complete: 0, total: 0 });
-  if (kind === "technical_visit") {
-    const { error } = await supabase
-      .from("quality_technical_visit_data")
-      .select("import_id")
-      .limit(0)
-      .abortSignal(abort);
-    if (error) throw error;
-  }
-  let incremental: CertificationVersion | undefined;
-  if (kind === "certification") {
+  let incremental: IncrementalQualityVersion | undefined;
+  if (kind !== "quebra") {
     const { data, error } = await supabase
-      .rpc("quality_tc_incremental_manifest", {}, { get: true })
+      .rpc(`${incrementalRpc[kind]}_manifest`, {}, { get: true })
       .abortSignal(abort);
     if (error && !missingRpc(error)) throw error;
-    const version = data as unknown as CertificationVersion | null;
-    if (version?.manifest) incremental = version;
+    if (kind === "technical_visit" && error) {
+      // Preserve the setup error when neither the incremental nor the original VT schema exists.
+      const { error: legacyError } = await supabase
+        .from("quality_technical_visit_data")
+        .select("import_id")
+        .limit(0)
+        .abortSignal(abort);
+      if (legacyError) throw legacyError;
+    }
+    const version = data as unknown as IncrementalQualityVersion | null;
+    if (version?.manifest) {
+      if (version.manifest.kind !== kind)
+        throw new Error("A revisão publicada não pertence à base selecionada.");
+      incremental = version;
+    }
   }
   let manifest = incremental?.manifest ?? null;
   if (!manifest) {
@@ -110,7 +121,8 @@ async function readPublishedQualityDataset(
     return { manifest: null };
   }
   const total = incremental
-    ? (incremental.baseline?.chunk_count ?? 0) + Math.ceil(incremental.patch_count / TC_PAGE_SIZE)
+    ? (incremental.baseline?.chunk_count ?? 0) +
+      Math.ceil(incremental.patch_count / INCREMENTAL_PAGE_SIZE)
     : manifest.chunk_count;
   // A fresh authorized manifest is required even when reusing local data.
   if (previous?.manifest?.id === manifest.id && previous.snapshot) {
@@ -144,12 +156,12 @@ async function readPublishedQualityDataset(
   };
   reportDownloaded(0);
   let records: QualityRecord[];
-  if (incremental) {
-    const patches = await readCertificationPatches(incremental, abort, () => reportDownloaded(1));
+  if (incremental && kind !== "quebra") {
+    const patches = await readQualityPatches(kind, incremental, abort, () => reportDownloaded(1));
     const baseline = incremental.baseline
       ? await readQualityBlocks(kind, incremental.baseline, abort, reportDownloaded)
       : [];
-    records = mergeQualityRecords("certification", baseline, patches).records;
+    records = mergeQualityRecords(kind, baseline, patches).records;
   } else {
     records = await readQualityBlocks(kind, manifest, abort, reportDownloaded);
   }
@@ -209,8 +221,9 @@ async function readQualityBlocks(
   return records;
 }
 
-async function readCertificationPatches(
-  version: CertificationVersion,
+async function readQualityPatches(
+  kind: CertificationKind,
+  version: IncrementalQualityVersion,
   abort: AbortSignal,
   progress: () => void,
 ) {
@@ -220,7 +233,7 @@ async function readCertificationPatches(
     abort.throwIfAborted();
     const { data, error } = await supabase
       .rpc(
-        "quality_tc_incremental_page",
+        `${incrementalRpc[kind]}_page`,
         { p_import_id: version.manifest.id, p_after: cursor },
         { get: true },
       )
@@ -229,11 +242,12 @@ async function readCertificationPatches(
     const page = data as { records: QualityRecord[]; cursor: number } | null;
     if (
       !Array.isArray(page?.records) ||
-      page.records.length !== Math.min(TC_PAGE_SIZE, version.patch_count - records.length) ||
+      page.records.length !==
+        Math.min(INCREMENTAL_PAGE_SIZE, version.patch_count - records.length) ||
       !Number.isSafeInteger(page.cursor) ||
       page.cursor <= cursor
     ) {
-      throw new Error("A leitura das alterações de Técnico Certificado está incompleta.");
+      throw new Error(`A leitura das alterações de ${incrementalLabel(kind)} está incompleta.`);
     }
     records.push(...page.records);
     cursor = page.cursor;
@@ -286,10 +300,11 @@ export async function saveQualityDataset(
   assertProject();
   assertQualityRecords(kind, snapshot.records);
   const { records, ...metadata } = snapshot;
-  if (kind === "certification") {
+  if (kind !== "quebra") {
     if (!changedRecords)
-      throw new Error("As alterações de Técnico Certificado não foram calculadas.");
-    return saveCertificationChanges(
+      throw new Error(`As alterações de ${incrementalLabel(kind)} não foram calculadas.`);
+    return saveQualityChanges(
+      kind,
       changedRecords,
       records.length,
       metadata as Json,
@@ -351,7 +366,8 @@ export async function saveQualityDataset(
   }
 }
 
-async function saveCertificationChanges(
+async function saveQualityChanges(
+  kind: CertificationKind,
   records: QualityRecord[],
   total: number,
   metadata: Json,
@@ -360,7 +376,7 @@ async function saveCertificationChanges(
   progress?: (percent: number) => void,
 ): Promise<QualityImport> {
   const { data: id, error } = await supabase
-    .rpc("quality_tc_incremental_start", {
+    .rpc(`${incrementalRpc[kind]}_start`, {
       p_base_import_id: baseId,
       p_source_file: file,
       p_row_count: total,
@@ -371,7 +387,7 @@ async function saveCertificationChanges(
   if (error) {
     if (missingRpc(error))
       throw new Error(
-        "A importação incremental de Técnico Certificado ainda não foi instalada no banco.",
+        `A importação incremental de ${incrementalLabel(kind)} ainda não foi instalada no banco.`,
       );
     throw error;
   }
@@ -381,7 +397,7 @@ async function saveCertificationChanges(
       records,
       async (index, block) => {
         const { error: blockError } = await supabase
-          .rpc("quality_tc_incremental_append", {
+          .rpc(`${incrementalRpc[kind]}_append`, {
             p_upload_id: id,
             p_chunk_index: index,
             p_records: block,
@@ -392,18 +408,18 @@ async function saveCertificationChanges(
       progress,
     );
     const { data, error: finishError } = await supabase
-      .rpc("quality_tc_incremental_finish", { p_upload_id: id })
+      .rpc(`${incrementalRpc[kind]}_finish`, { p_upload_id: id })
       .abortSignal(AbortSignal.timeout(60_000));
     if (finishError) throw finishError;
     const manifest = data as unknown as QualityImport | null;
-    if (!manifest?.id || manifest.kind !== "certification")
+    if (!manifest?.id || manifest.kind !== kind)
       throw new Error("Não foi possível confirmar a publicação incremental.");
     progress?.(100);
     return manifest;
   } catch (uploadError) {
     try {
       await supabase
-        .rpc("quality_tc_incremental_finish", { p_upload_id: id, p_cancel: true })
+        .rpc(`${incrementalRpc[kind]}_finish`, { p_upload_id: id, p_cancel: true })
         .abortSignal(AbortSignal.timeout(5000));
     } catch {
       /* Keep the original upload error. */

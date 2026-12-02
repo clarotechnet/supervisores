@@ -41,6 +41,19 @@ const append = (id, block, records) =>
   db.query("select public.quality_tc_incremental_append($1,$2,$3)", [id, block, json(records)]);
 const finish = (id, cancel = false) =>
   one("select public.quality_tc_incremental_finish($1,$2) as value", [id, cancel]);
+const vtManifest = () => one("select public.quality_vt_incremental_manifest() as value");
+const vtPage = (id, after = 0) =>
+  one("select public.quality_vt_incremental_page($1,$2) as value", [id, after]);
+const vtStart = (base, total, changes) =>
+  one("select public.quality_vt_incremental_start($1,'visita.csv',$2,$3,'{}') as value", [
+    base,
+    total,
+    changes,
+  ]);
+const vtAppend = (id, block, records) =>
+  db.query("select public.quality_vt_incremental_append($1,$2,$3)", [id, block, json(records)]);
+const vtFinish = (id, cancel = false) =>
+  one("select public.quality_vt_incremental_finish($1,$2) as value", [id, cancel]);
 async function asUser(id) {
   await db.exec("reset role; set role authenticated");
   await db.query("select set_config('request.jwt.claim.sub',$1,false)", [id]);
@@ -142,7 +155,8 @@ try {
     db.query("select public.publish_quality_import($1)", [pendingLegacy]),
     /Recarregue/,
   );
-  assert(await legacy("technical_visit", [old], vtId));
+  const vtBaseRows = [old, { ...fixed, points: "17" }, otherTime];
+  const vtBaseId = await legacy("technical_visit", vtBaseRows, vtId);
   assert(await legacy("quebra", [{ b: 1 }], qqId));
 
   const stale = await start(first, 5, 1);
@@ -203,8 +217,90 @@ try {
   await db.exec("reset role");
   assert.equal(await one("select count(*)::int as value from private.quality_tc_uploads"), 0);
   assert.equal(await one("select count(*)::int as value from private.quality_tc_upload_blocks"), 0);
+
+  // Install VT support after Certificação already has a live baseline and accumulated patches.
+  await asUser(admin);
+  const certBeforeVt = await manifest();
+  const pendingVt = await legacy("technical_visit", vtBaseRows, vtBaseId, true);
+  await db.exec("reset role");
+  const legacyVtCount = () =>
+    one("select count(*)::int as value from public.quality_technical_visit_data");
+  const vtBefore = await legacyVtCount();
+  await db.exec(sql("migrations/20261202184835_quality_vt_importacao_incremental.sql"));
+  assert.equal(await legacyVtCount(), vtBefore);
+  assert.equal(await one("select count(*)::int as value from private.quality_vt_patches"), 0);
+  await asUser(supervisor);
+  assert.equal(await vtManifest(), null);
+  await assert.rejects(vtStart(vtBaseId, 3, 1), /Somente gestores/);
+  await asUser(admin);
+  assert.equal((await vtFinish(await vtStart(vtBaseId, 3, 0))).id, vtBaseId);
+  assert.equal(await vtManifest(), null);
+
+  const vtCorrection = { ...fixed, points: "21", file: "visita.csv" };
+  const vtNew = { ...newRow, points: "23", file: "visita.csv" };
+  const firstVt = await vtStart(vtBaseId, 4, 2);
+  await assert.rejects(vtFinish(firstVt), /incompleta/);
+  await assert.rejects(vtAppend(firstVt, 0, [vtCorrection]), /incompleto/);
+  const invalidVt = await vtStart(vtBaseId, 4, 2);
+  await vtAppend(invalidVt, 0, [vtCorrection, vtCorrection]);
+  await assert.rejects(vtFinish(invalidVt), /a mesma chave/);
+  await vtFinish(invalidVt, true);
+  await vtAppend(firstVt, 0, [vtCorrection, vtNew]);
+  await asUser(otherAdmin);
+  await assert.rejects(vtFinish(firstVt), /não encontrada/);
+  await asUser(admin);
+  const publishedVt = await vtFinish(firstVt);
+  assert.equal(publishedVt.kind, "technical_visit");
+  assert.deepEqual(await vtManifest(), {
+    manifest: publishedVt,
+    baseline: { id: vtBaseId, row_count: 3, chunk_count: 1 },
+    patch_count: 2,
+  });
+  assert.deepEqual((await vtPage(firstVt)).records, [vtCorrection, vtNew]);
+  await assert.rejects(legacy("technical_visit", [old], vtBaseId), /Recarregue/);
+  await assert.rejects(
+    db.query("select public.publish_quality_import($1)", [pendingVt]),
+    /Recarregue/,
+  );
+
+  const sameVt = await vtStart(firstVt, 4, 1);
+  await vtAppend(sameVt, 0, [{ ...vtCorrection, file: "renomeado.csv" }]);
+  assert.equal((await vtFinish(sameVt)).id, firstVt);
+  const staleVt = await vtStart(firstVt, 4, 1);
+  await vtAppend(staleVt, 0, [{ ...vtCorrection, points: "99" }]);
+  const updatedVt = await vtStart(firstVt, 4, 1);
+  const vtSecondCorrection = { ...vtCorrection, points: "27" };
+  await vtAppend(updatedVt, 0, [vtSecondCorrection]);
+  await vtFinish(updatedVt);
+  await assert.rejects(vtFinish(staleVt), /Outra pessoa atualizou/);
+  await vtFinish(staleVt, true);
+  await assert.rejects(vtPage(firstVt), /mudou durante a leitura/);
+  assert.deepEqual((await vtPage(updatedVt)).records, [vtSecondCorrection, vtNew]);
+  assert.deepEqual(await manifest(), certBeforeVt);
+  assert.deepEqual((await page(batched)).records.slice(0, 2), [newRow, newCorrection]);
+  await assert.rejects(vtPage(batched), /mudou durante a leitura/);
+  assert.equal(await legacyVtCount(), vtBefore);
+  assert.deepEqual(
+    await one(
+      "select records as value from public.quality_technical_visit_data where import_id=$1",
+      [vtBaseId],
+    ),
+    vtBaseRows,
+  );
+  await asUser(supervisor);
+  assert.equal((await vtManifest()).manifest.id, updatedVt);
+  assert.equal((await vtPage(updatedVt)).records.length, 2);
+  await assert.rejects(db.query("select * from private.quality_vt_patches"), /permission denied/);
+  await asUser(controller);
+  await assert.rejects(vtManifest(), /Sem permissão/);
+  await assert.rejects(vtPage(updatedVt), /Sem permissão/);
+  await db.exec("reset role; set role anon");
+  await assert.rejects(vtManifest(), /permission denied/);
+  await db.exec("reset role");
+  assert.equal(await one("select count(*)::int as value from private.quality_vt_uploads"), 0);
+  assert.equal(await one("select count(*)::int as value from private.quality_vt_upload_blocks"), 0);
   console.log(
-    "PostgreSQL: base original intacta; deltas, reenvio, leitura, concorrência e permissões verificados.",
+    "PostgreSQL: Certificação e Visita Técnica independentes; bases intactas, deltas, reenvio, concorrência e permissões verificados.",
   );
 } finally {
   await db.close();
