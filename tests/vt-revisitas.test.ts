@@ -16,6 +16,7 @@ import {
   vtOrderKey,
   vtOrderMatchesCategory,
   vtOrderServiceOptions,
+  vtParsePaymentAmount,
   vtPayments,
   vtSeconds,
   vtSummaries,
@@ -238,6 +239,48 @@ describe("Revisitas VT", () => {
     expect(vtNonPaymentReason("a".repeat(161))).toBeUndefined();
     expect(vtTeamPayments(team, days, entries, rules, { Z1: " " })[0]?.total).toBe(1200);
   });
+
+  it("altera só o total pelo login e não transforma pagamentos pendentes em válidos", () => {
+    const team = vtTeamScope(
+      classifyVtOrders([order("A", "2026-11-01", 517)]),
+      [registered("Z1", "Técnico 1"), registered("Z2", "Técnico sem O.S.")],
+      "fortaleza",
+    );
+    const days = [loginAttendance("Técnico 1", "Z1", 21)];
+    const entries = [loginAttendance("Técnico 1", "Z1", 29700)];
+    const rules = vtDefaultPaymentRules("fortaleza");
+    const audit = { editedBy: "admin", editorName: "Administradora Teste", editedAt: "2026-12-01" };
+    const manual = { ...audit, mode: "amount", cents: 25550 } as const;
+    const normal = vtTeamPayments(team, days, entries, rules);
+    const adjusted = vtTeamPayments(team, days, entries, rules, {}, { Z1: manual, Z2: manual });
+    expect(normal[0]?.total).toBe(25200);
+    expect(adjusted).toEqual([{ ...normal[0], total: 25550 }]);
+    expect(vtTeamPayments(team, days, [], rules, {}, { Z1: manual })[0]?.total).toBeNull();
+    expect(
+      vtTeamPayments(team, days, entries, rules, {}, { Z1: { ...audit, mode: "automatic" } }),
+    ).toEqual(normal);
+    expect(
+      vtTeamPayments(team, days, entries, rules, { Z1: "Férias" }, { Z1: manual })[0],
+    ).toMatchObject({ nonPaymentReason: "Férias", total: 0 });
+  });
+
+  it.each([
+    ["264", 26400],
+    ["264,5", 26450],
+    ["264.50", 26450],
+    ["R$ 1.234,56", 123456],
+    ["100.000,00", 10000000],
+    ["0,01", 1],
+  ])("converte %s em centavos sem arredondamento impreciso", (value, cents) => {
+    expect(vtParsePaymentAmount(value)).toBe(cents);
+  });
+
+  it.each(["", "0,00", "-1,50", "1,001", "1e2", "1.23.4", "100.000,01"])(
+    "rejeita o valor manual inválido %s",
+    (value) => {
+      expect(vtParsePaymentAmount(value)).toBeUndefined();
+    },
+  );
 
   it("não vincula homônimo da Adesão e só confirma grafia para o login VT correspondente", () => {
     const directory = [

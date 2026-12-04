@@ -9,9 +9,16 @@ export const VT_IMPORT_LABELS = {
   entries: "Média de entradas",
 } as const;
 export type VtImportKind = keyof typeof VT_IMPORT_LABELS;
-export type VtWriteKind = VtImportKind | "close" | "payment-exclusion";
+export type VtWriteKind = VtImportKind | "close" | "payment-exclusion" | "payment-adjustment";
 export type VtPaymentExclusions = Record<string, string>;
 export const VT_NON_PAYMENT_REASON_MAX = 160;
+export const VT_MANUAL_PAYMENT_MAX_CENTS = 10_000_000;
+export type VtPaymentChange =
+  { mode: "amount"; cents: number } | { mode: "excluded"; reason: string } | { mode: "automatic" };
+type VtPaymentAdjustment = (
+  { mode: "amount"; cents: number } | { mode: "excluded" | "automatic" }
+) & { editedBy: string; editorName: string; editedAt: string };
+type VtPaymentAdjustments = Record<string, VtPaymentAdjustment>;
 
 export function vtNonPaymentReason(value: unknown): string | undefined {
   if (typeof value !== "string") return undefined;
@@ -19,6 +26,18 @@ export function vtNonPaymentReason(value: unknown): string | undefined {
   return reason && reason.length <= VT_NON_PAYMENT_REASON_MAX && !/\p{Cc}/u.test(reason)
     ? reason
     : undefined;
+}
+
+export function vtParsePaymentAmount(value: string): number | undefined {
+  const text = value.trim().replace(/^R\$\s*/i, "");
+  // Accept plain reais or pt-BR grouping, but no precision smaller than a cent.
+  const normalized = /^\d{1,3}(?:\.\d{3})+(?:,\d{1,2})?$/.test(text)
+    ? text.replace(/\./g, "")
+    : text;
+  const match = /^(\d+)(?:[,.](\d{1,2}))?$/.exec(normalized);
+  if (!match) return undefined;
+  const cents = Number(match[1]) * 100 + Number((match[2] ?? "").padEnd(2, "0"));
+  return cents > 0 && cents <= VT_MANUAL_PAYMENT_MAX_CENTS ? cents : undefined;
 }
 
 interface VtSheetClassification {
@@ -123,6 +142,8 @@ export interface VtPeriod {
   sources: Partial<Record<VtImportKind, VtSource>>;
   /** Absent only on databases that have not installed the payment-exclusion migration. */
   payment_exclusions?: VtPaymentExclusions;
+  /** Stored on the period, never in the exported payment rows. */
+  payment_adjustments?: VtPaymentAdjustments;
   closed_at: string | null;
   snapshot: VtSnapshot | null;
 }
@@ -868,6 +889,18 @@ function attendanceRow(rows: VtAttendance[]) {
   return rows.length && rows.every((row) => row.value === rows[0]!.value) ? rows[0]! : undefined;
 }
 
+export function vtCalculatedPaymentTotal({
+  base,
+  discount,
+  bonus,
+  entry,
+  attendanceIssue,
+}: Pick<VtPayment, "base" | "discount" | "bonus" | "entry" | "attendanceIssue">) {
+  return base === null || entry === null || attendanceIssue
+    ? null
+    : Math.max(0, base - discount) + (bonus ?? 0);
+}
+
 function calculateVtPayment(
   a: Pick<VtPayment, "productive" | "revisits"> & { name: string },
   rules: VtRules,
@@ -900,16 +933,20 @@ function calculateVtPayment(
         : 0;
   const pending =
     attendanceIssue ?? (daysWorked === null || entry === null ? "incomplete" : undefined);
+  const paymentValues = {
+    entry,
+    base,
+    discount,
+    bonus,
+    ...(pending && { attendanceIssue: pending }),
+  };
   return {
     technician: a.name,
     productive: a.productive,
     revisits: a.revisits,
     days: daysWorked,
-    entry,
-    base,
-    discount,
-    bonus,
-    total: base === null || pending ? null : Math.max(0, base - discount) + (bonus ?? 0),
+    ...paymentValues,
+    total: vtCalculatedPaymentTotal(paymentValues),
     ...(profile && {
       attendance: {
         name: profile.name,
@@ -918,7 +955,6 @@ function calculateVtPayment(
         ...(entryRow && { entryId: entryRow.id }),
       },
     }),
-    ...(pending && { attendanceIssue: pending }),
   };
 }
 
@@ -928,6 +964,7 @@ export function vtTeamPayments(
   entries: readonly VtAttendance[],
   rules: VtRules,
   exclusions?: Readonly<VtPaymentExclusions>,
+  adjustments?: Readonly<VtPaymentAdjustments>,
 ) {
   const roster = new Map(
     vtAttendanceRoster(team.attendance(days), team.attendance(entries)).map((row) => [
@@ -943,17 +980,22 @@ export function vtTeamPayments(
     const nonPaymentReason = vtNonPaymentReason(exclusions?.[login]);
     if (!summary.productive && !needsConfirmation && !nonPaymentReason) return [];
     const attendance = roster.get(login);
+    const payment = calculateVtPayment(
+      { ...summary, name },
+      rules,
+      team.city,
+      { ...member, days: attendance?.days ?? [], entries: attendance?.entries ?? [] },
+      needsConfirmation ? "suggested" : undefined,
+    );
+    const adjustment = adjustments?.[login];
+    const total =
+      payment.total !== null && adjustment?.mode === "amount" ? adjustment.cents : payment.total;
     return [
       {
-        ...calculateVtPayment(
-          { ...summary, name },
-          rules,
-          team.city,
-          { ...member, days: attendance?.days ?? [], entries: attendance?.entries ?? [] },
-          needsConfirmation ? "suggested" : undefined,
-        ),
+        ...payment,
         login,
-        ...(nonPaymentReason && { nonPaymentReason, total: 0 }),
+        total: nonPaymentReason ? 0 : total,
+        ...(nonPaymentReason && { nonPaymentReason }),
       },
     ];
   });

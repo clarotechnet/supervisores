@@ -97,7 +97,7 @@ try {
     export const vtErrorMessage = (e)=>e.message;
     export async function writeVtPeriod(scope,kind,payload) {
       const key=scope.city+':'+scope.period.slice(0,7);
-      let row=ledger.get(key) ?? {...scope,orders:[],days:[],entries:[],sources:{},closed_at:null,snapshot:null,payment_exclusions:{}};
+      let row=ledger.get(key) ?? {...scope,orders:[],days:[],entries:[],sources:{},closed_at:null,snapshot:null,payment_exclusions:{},payment_adjustments:{}};
       if (row.closed_at || row.revision!==scope.revision) throw Error('Competência fechada ou revisão desatualizada');
       if (kind==='close') {
         globalThis.vtQaClosedPayments=structuredClone(payload.payments);
@@ -108,6 +108,16 @@ try {
         if (payload.reason===null) delete exclusions[payload.login];
         else exclusions[payload.login]=payload.reason;
         row={...row,payment_exclusions:exclusions};
+      }
+      else if (kind==='payment-adjustment') {
+        const {login,mode,cents,reason}=payload;
+        const exclusions={...row.payment_exclusions};
+        if (mode==='excluded') exclusions[login]=reason;
+        else delete exclusions[login];
+        const audit={editedBy:'vt-qa',editorName:'Administradora QA',editedAt:'2026-11-19T15:00:00Z'};
+        row={...row,payment_exclusions:exclusions,payment_adjustments:{
+          ...row.payment_adjustments,[login]:{...audit,mode,...(mode==='amount'?{cents}:{})}
+        }};
       }
       else row={...row,[kind]:[...new Map([...row[kind],...payload.rows].map(r=>[r.id,r])).values()],sources:{...row.sources,[kind]:{file:payload.file,count:payload.rows.length,at:'2026-11-19T15:00:00Z'}}};
       ledger.set(key,{...row,revision:row.revision+1});
@@ -409,6 +419,41 @@ try {
   assert.match(await page.getByRole("row").last().innerText(), /Maria Ana de Lima Teste/);
   await page.getByLabel("Técnico", { exact: true }).selectOption("");
   await open("Pagamentos");
+  const editAna = page.getByRole("button", {
+    name: "Editar pagamento de Maria Ana de Lima Teste",
+    exact: true,
+  });
+  const paymentMode = page.getByLabel("Tipo de ajuste", { exact: true });
+  const inputAmount = page.getByLabel("Novo valor final (R$)", { exact: true });
+  const saveAmount = page.getByRole("button", { name: "Salvar valor", exact: true });
+  const editor = "Editado por: Administradora QA";
+  await editAna.click();
+  assert.equal(await paymentMode.inputValue(), "amount");
+  assert.equal(await inputAmount.inputValue(), "240,00");
+  await inputAmount.fill("0,00");
+  assert.equal(await saveAmount.isDisabled(), true);
+  await inputAmount.fill("250,50");
+  await saveAmount.click();
+  await page.getByRole("dialog").waitFor({ state: "hidden" });
+  await ana.getByText(editor, { exact: true }).waitFor();
+  assert.match(await ana.innerText(), /R\$\s250,50/);
+  assert.match(await ana.innerText(), /R\$\s240,00/); // base calculada preservada
+  await page.reload();
+  await mountPanel();
+  await open("Pagamentos");
+  await ana.getByText(editor, { exact: true }).waitFor();
+  assert.match(await ana.innerText(), /R\$\s250,50/);
+  await editAna.click();
+  assert.equal(await inputAmount.inputValue(), "250,50");
+  await page.getByRole("button", { name: "Voltar ao cálculo normal", exact: true }).click();
+  await page.getByRole("dialog").waitFor({ state: "hidden" });
+  assert.doesNotMatch(await ana.innerText(), /R\$\s250,50/);
+  await ana.getByText("Cálculo automático restaurado", { exact: true }).waitFor();
+  await editAna.click();
+  await inputAmount.fill("245.50");
+  await saveAmount.click();
+  await page.getByRole("dialog").waitFor({ state: "hidden" });
+
   const editBia = page.getByRole("button", {
     name: "Editar pagamento de Bia Lope Santos",
     exact: true,
@@ -416,6 +461,7 @@ try {
   const reason = page.getByLabel("Motivo do não pagamento", { exact: true });
   const markNoPayment = page.getByRole("button", { name: "Marcar como não pagar", exact: true });
   await editBia.click();
+  await paymentMode.selectOption("excluded");
   assert.equal(await markNoPayment.isDisabled(), true);
   await reason.fill("Férias");
   await markNoPayment.click();
@@ -433,6 +479,7 @@ try {
   await page.getByRole("dialog").waitFor({ state: "hidden" });
   assert.doesNotMatch(await bia.innerText(), /Sem pagamento/);
   await editBia.click();
+  await paymentMode.selectOption("excluded");
   await reason.fill("Férias");
   await markNoPayment.click();
   await page.getByRole("dialog").waitFor({ state: "hidden" });
@@ -451,9 +498,12 @@ try {
   );
   assert.equal(closedPayments[0].total, 0);
   assert.equal(closedPayments[0].nonPaymentReason, "Férias");
-  assert.equal(closedPayments[1].total, 24000);
+  assert.equal(closedPayments[1].total, 24550);
+  assert.equal(closedPayments[1].base, 24000);
+  assert.doesNotMatch(JSON.stringify(closedPayments), /Administradora QA|editedBy|editorName/);
   assert.match(await bia.innerText(), /Bia Lope Santos/);
   assert.match(await bia.innerText(), /Sem pagamento: Férias/);
+  await ana.getByText(editor, { exact: true }).waitFor();
   assert.equal(await editBia.count(), 0);
   assert.equal(await page.getByLabel("Vincular Bia Lopes", { exact: true }).count(), 0);
   assert.equal(
@@ -482,9 +532,11 @@ try {
   const paymentBook = new ExcelJS.Workbook();
   await paymentBook.xlsx.readFile(paymentXlsx);
   const paymentSheet = paymentBook.getWorksheet("Fechamento");
-  assert.equal(paymentSheet.getCell("I5").value, 240);
+  assert.equal(paymentSheet.getCell("I5").value, 245.5);
   assert.equal(paymentSheet.getCell("I8").value, 0);
   assert.equal(paymentSheet.getCell("J8").value, "Férias");
+  assert.equal(paymentSheet.getCell("I9").value, 245.5);
+  assert.doesNotMatch(JSON.stringify(paymentSheet.getSheetValues()), /Administradora QA/);
   await page.getByLabel("Cidade", { exact: true }).selectOption("natal");
   await upload(ntl, "Importar O.S.");
   await open("Gráficos");

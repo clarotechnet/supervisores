@@ -68,6 +68,39 @@ describe("exportação do fechamento de pagamentos VT", () => {
     });
   });
 
+  it("exporta o valor manual do fechamento sem identificar quem o editou", async () => {
+    const editorName = "Administradora Interna QA";
+    const closed = {
+      ...source,
+      payment_adjustments: {
+        "0001": {
+          mode: "amount",
+          cents: 18550,
+          editorName,
+          editedBy: "uid-qa",
+          editedAt: "2026-11-28",
+        },
+      },
+      snapshot: {
+        rules: vtDefaultPaymentRules("fortaleza"),
+        payments: [payment("Técnica A", { total: 18550 })],
+      },
+    };
+    const report = vtPaymentClosure(closed)!;
+    expect(report.total).toBe(18550);
+    expect(report.rows[0]).toMatchObject({ total: 18550, base: 30000, discount: 12000 });
+    expect(JSON.stringify(report)).not.toMatch(/Administradora Interna QA|uid-qa|editorName/);
+    const generated = await buildVtPaymentClosureWorkbook(report);
+    const sheet = generated.getWorksheet("Fechamento")!;
+    expect(sheet.getCell("I8").value).toBe(185.5);
+    expect(
+      JSON.stringify(sheet.getRows(1, sheet.rowCount)?.map((row) => row.values)),
+    ).not.toContain(editorName);
+    const pages = (await buildVtPaymentClosureVisual(report)).svgPages().join("");
+    expect(pages).toMatch(/R\$\s185,50/);
+    expect(pages).not.toMatch(/Administradora Interna QA|uid-qa|Editado por/);
+  });
+
   it("exporta o Excel formatado com valores numéricos, horário e sem a coluna Bônus", async () => {
     const report = vtPaymentClosure(source)!;
     const workbook = new ExcelJS.Workbook();
