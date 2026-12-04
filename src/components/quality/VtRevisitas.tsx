@@ -42,12 +42,15 @@ import {
   prepareVtOrderImport,
   VT_CITIES,
   VT_IMPORT_LABELS,
+  VT_MANUAL_PAYMENT_MAX_CENTS,
   VT_NON_PAYMENT_REASON_MAX,
+  vtCalculatedPaymentTotal,
   vtDefaultPaymentRules,
   vtFilterOrderDetails,
   vtHasPaymentBonus,
   vtNonPaymentReason,
   vtOrderServiceOptions,
+  vtParsePaymentAmount,
   vtSeconds,
   vtTeamPayments,
   vtTeamScope,
@@ -57,6 +60,7 @@ import {
   type VtImportKind,
   type VtOrder,
   type VtPayment,
+  type VtPaymentChange,
   type VtRules,
   type VtWriteKind,
 } from "@/lib/vt-revisitas";
@@ -82,6 +86,11 @@ import { VtRevisitasOrders } from "./VtRevisitasOrders";
 import { VtPaymentClosureActions } from "./VtPaymentClosureActions";
 
 const money = new Intl.NumberFormat("pt-BR", { style: "currency", currency: "BRL" });
+const moneyInput = new Intl.NumberFormat("pt-BR", {
+  minimumFractionDigits: 2,
+  maximumFractionDigits: 2,
+  useGrouping: false,
+});
 const number = new Intl.NumberFormat("pt-BR");
 const formatMoney = (value: number | null) => (value === null ? "—" : money.format(value / 100));
 const formatDay = (value: string) => value.split("-").reverse().join("/");
@@ -107,8 +116,12 @@ type View = "orders" | "charts" | "days" | "entries" | "payment";
 type PaymentEdit = {
   login: string;
   name: string;
+  mode: "amount" | "excluded";
+  amount: string;
   reason: string;
   savedReason: string | undefined;
+  hasAdjustment: boolean;
+  calculatedTotal: number | null;
   revision: number;
   removeOnly?: boolean;
 };
@@ -188,6 +201,7 @@ export function VtRevisitas() {
   const entries = data?.entries ?? EMPTY_ATTENDANCE;
   const closed = !!data?.closed_at;
   const paymentExclusions = data?.payment_exclusions;
+  const paymentAdjustments = data?.payment_adjustments;
   const editable = isAdmin && !closed && !busy && !isPending && !isFetching && !error;
   const scope = `${city}:${month}`;
   const rules = data?.snapshot?.rules ?? rulesByPeriod[scope] ?? vtDefaultPaymentRules(city);
@@ -239,14 +253,19 @@ export function VtRevisitas() {
     () =>
       closed
         ? (data?.snapshot?.payments ?? EMPTY_PAYMENTS)
-        : vtTeamPayments(team, days, entries, rules, paymentExclusions),
-    [closed, data?.snapshot, team, days, entries, rules, paymentExclusions],
+        : vtTeamPayments(team, days, entries, rules, paymentExclusions, paymentAdjustments),
+    [closed, data?.snapshot, team, days, entries, rules, paymentExclusions, paymentAdjustments],
   );
-  const orphanedExclusions =
-    !closed && directory.isSuccess && paymentExclusions
-      ? Object.entries(paymentExclusions).filter(
-          ([login]) => !team.members.some((r) => r.login === login),
-        )
+  const orphanedPaymentEdits =
+    !closed && directory.isSuccess
+      ? [
+          ...new Set([
+            ...Object.keys(paymentExclusions ?? {}),
+            ...Object.entries(paymentAdjustments ?? {})
+              .filter(([, adjustment]) => adjustment.mode === "amount")
+              .map(([login]) => login),
+          ]),
+        ].filter((login) => !payments.some((row) => row.login === login))
       : [];
   const visiblePayments = payments.filter((row) => {
     if (!activeTech) return true;
@@ -263,11 +282,22 @@ export function VtRevisitas() {
     entries.length > 0 &&
     payments.length > 0 &&
     pendingCount === 0 &&
-    orphanedExclusions.length === 0;
+    orphanedPaymentEdits.length === 0;
   const canEditPayment =
     editable && paymentExclusions !== undefined && directory.isSuccess && !directory.isFetching;
   const paymentEditOutdated = !!paymentEdit && paymentEdit.revision !== data?.revision;
+  const canAdjustAmount =
+    paymentAdjustments !== undefined && !!paymentEdit && paymentEdit.calculatedTotal !== null;
   const newPaymentReason = vtNonPaymentReason(paymentEdit?.reason);
+  const newPaymentCents = vtParsePaymentAmount(paymentEdit?.amount ?? "");
+  const newPaymentChange: VtPaymentChange | undefined =
+    paymentEdit?.mode === "amount"
+      ? canAdjustAmount && newPaymentCents !== undefined
+        ? { mode: "amount", cents: newPaymentCents }
+        : undefined
+      : newPaymentReason
+        ? { mode: "excluded", reason: newPaymentReason }
+        : undefined;
 
   function changeOrderMetric(next: VtOrderMetric) {
     setOrderMetric(next);
@@ -292,18 +322,51 @@ export function VtRevisitas() {
     setPreview(null);
     setPaymentEdit(null);
   }
-  function editPayment(login: string, name: string, removeOnly = false) {
+  function editPayment(login: string, name: string, row?: VtPayment) {
     if (!canEditPayment || !data) return;
     const savedReason = paymentExclusions?.[login];
+    const adjustment = paymentAdjustments?.[login];
+    const calculatedTotal = row ? vtCalculatedPaymentTotal(row) : null;
+    const defaultAmount = adjustment?.mode === "amount" ? adjustment.cents : calculatedTotal;
     setFeedback(undefined);
     setPaymentEdit({
       login,
       name,
       savedReason,
       reason: savedReason ?? "",
+      mode: !savedReason && paymentAdjustments && calculatedTotal !== null ? "amount" : "excluded",
+      amount: defaultAmount === null ? "" : moneyInput.format(defaultAmount / 100),
+      hasAdjustment: !!savedReason || adjustment?.mode === "amount",
+      calculatedTotal,
       revision: data.revision,
-      removeOnly,
+      removeOnly: !row,
     });
+  }
+  function paymentEditLabel(login: string) {
+    const adjustment = paymentAdjustments?.[login];
+    const reason = paymentExclusions?.[login];
+    return reason
+      ? `Sem pagamento: ${reason}`
+      : adjustment?.mode === "amount"
+        ? `Valor ajustado: ${formatMoney(adjustment.cents)}`
+        : "";
+  }
+  function paymentEditNote(row: VtPayment) {
+    const adjustment = paymentAdjustments?.[row.login ?? row.attendance?.login ?? ""];
+    if (!adjustment) return null;
+    return (
+      <div className="mt-1 max-w-48 whitespace-normal break-words font-normal text-muted-foreground">
+        {adjustment.mode === "amount" && (
+          <div>
+            {row.total === null
+              ? `Ajuste salvo: ${formatMoney(adjustment.cents)} (dados pendentes)`
+              : "Valor ajustado"}
+          </div>
+        )}
+        {adjustment.mode === "automatic" && <div>Cálculo automático restaurado</div>}
+        <div>Editado por: {adjustment.editorName}</div>
+      </div>
+    );
   }
   function editRules<K extends keyof VtRules>(key: K, value: VtRules[K]) {
     setRulesByPeriod((all) => ({ ...all, [scope]: { ...rules, [key]: value } }));
@@ -363,6 +426,7 @@ export function VtRevisitas() {
     opLock.current = true;
     setBusy(true);
     setFeedback(undefined);
+    const isPaymentEdit = kind === "payment-exclusion" || kind === "payment-adjustment";
     try {
       if (kind === "close") {
         const fresh = await directory.refetch();
@@ -382,13 +446,13 @@ export function VtRevisitas() {
         queryClient.invalidateQueries({ queryKey: periodKey }),
         queryClient.invalidateQueries({ queryKey: historyKey }),
       ]);
-      if (kind === "payment-exclusion") setPaymentEdit(null);
+      if (isPaymentEdit) setPaymentEdit(null);
       setFeedback({
         ok: true,
         message:
           kind === "close"
             ? "Competência fechada. Pagamentos e bases foram congelados."
-            : kind === "payment-exclusion"
+            : isPaymentEdit
               ? "Alteração de pagamento salva nesta competência."
               : "Importação concluída. As linhas com a mesma chave foram atualizadas sem duplicar.",
       });
@@ -402,9 +466,19 @@ export function VtRevisitas() {
     }
   }
 
-  function savePaymentEdit(reason: string | null) {
+  function savePaymentEdit(change: VtPaymentChange) {
     if (!paymentEdit || !canEditPayment || paymentEditOutdated) return;
-    void write("payment-exclusion", { login: paymentEdit.login, reason }, paymentEdit.revision);
+    const { login, revision } = paymentEdit;
+    if (paymentAdjustments !== undefined) {
+      void write("payment-adjustment", { login, ...change }, revision);
+    } else if (change.mode !== "amount") {
+      // Keep the existing no-payment editor usable until the new SQL has been applied.
+      void write(
+        "payment-exclusion",
+        { login, reason: change.mode === "excluded" ? change.reason : null },
+        revision,
+      );
+    }
   }
 
   const counts = vtChartMetrics(chartModel.total);
@@ -872,8 +946,8 @@ export function VtRevisitas() {
                 <p className="mt-2 text-xs text-muted-foreground">
                   {!directory.isSuccess
                     ? "O fechamento exige acesso ao cadastro de Visita técnica."
-                    : orphanedExclusions.length
-                      ? "Confira as exceções de pagamento sem cadastro VT nesta cidade antes de fechar."
+                    : orphanedPaymentEdits.length
+                      ? "Há ajustes sem uma linha de pagamento correspondente. Confira antes de fechar."
                       : pendingCount
                         ? `${pendingCount} técnico(s) VT com pendências de vínculo ou de dados. Confira as indicações na tabela antes de fechar.`
                         : ready
@@ -887,21 +961,30 @@ export function VtRevisitas() {
                   Revisitas.
                 </p>
               )}
-              {orphanedExclusions.length > 0 && (
+              {isAdmin &&
+                !closed &&
+                paymentExclusions !== undefined &&
+                paymentAdjustments === undefined && (
+                  <p className="mt-2 text-xs text-muted-foreground">
+                    O ajuste de valor e a identificação do editor precisam da atualização da base de
+                    Revisitas.
+                  </p>
+                )}
+              {orphanedPaymentEdits.length > 0 && (
                 <ul className="mt-2 space-y-1 rounded-lg border border-border p-3 text-xs">
-                  {orphanedExclusions.map(([login, reason]) => (
+                  {orphanedPaymentEdits.map((login) => (
                     <li key={login} className="flex flex-wrap items-center justify-between gap-2">
                       <span>
-                        {login} · Sem pagamento: {reason}
+                        {login} · {paymentEditLabel(login)}
                       </span>
                       {isAdmin && (
                         <Button
                           variant="outline"
                           size="sm"
                           disabled={!canEditPayment}
-                          onClick={() => editPayment(login, login, true)}
+                          onClick={() => editPayment(login, login)}
                         >
-                          Revisar exceção
+                          Revisar ajuste
                         </Button>
                       )}
                     </li>
@@ -1148,6 +1231,7 @@ export function VtRevisitas() {
                           {showBonusColumn && <td className={cellClass}>{formatMoney(r.bonus)}</td>}
                           <td className={`${cellClass} font-bold`}>
                             {r.total === null ? "Pendente" : formatMoney(r.total)}
+                            {paymentEditNote(r)}
                             {isAdmin && !closed && paymentExclusions !== undefined && r.login && (
                               <Button
                                 type="button"
@@ -1156,7 +1240,7 @@ export function VtRevisitas() {
                                 className="-ml-1 mt-1 flex h-7 px-1 text-xs font-normal text-muted-foreground"
                                 aria-label={`Editar pagamento de ${r.technician}`}
                                 disabled={!canEditPayment}
-                                onClick={() => editPayment(r.login!, r.technician)}
+                                onClick={() => editPayment(r.login!, r.technician, r)}
                               >
                                 <Pencil />
                                 Editar pagamento
@@ -1178,13 +1262,13 @@ export function VtRevisitas() {
         </Tabs>
       )}
       <Dialog open={!!paymentEdit} onOpenChange={(open) => !open && !busy && setPaymentEdit(null)}>
-        <DialogContent>
+        <DialogContent className="max-h-[90dvh] overflow-y-auto">
           {paymentEdit && (
             <form
               className="space-y-4"
               onSubmit={(event) => {
                 event.preventDefault();
-                if (!paymentEdit.removeOnly && newPaymentReason) savePaymentEdit(newPaymentReason);
+                if (!paymentEdit.removeOnly && newPaymentChange) savePaymentEdit(newPaymentChange);
               }}
             >
               <DialogHeader>
@@ -1193,29 +1277,95 @@ export function VtRevisitas() {
                   {paymentEdit.name} · {VT_CITIES[city]} · {formatMonth(month)}
                   <span className="mt-2 block">
                     {paymentEdit.removeOnly
-                      ? "Este login não está mais no cadastro VT desta cidade. Remova a exceção ou confira o cadastro para continuar."
-                      : "Marcar como não pagar deixa o pagamento final em R$ 0,00. O motivo aparecerá nos relatórios do fechamento."}
+                      ? "Este login não tem uma linha de pagamento nesta cidade. Remova o ajuste ou confira o cadastro para continuar."
+                      : "O nome de quem salvou a alteração fica só no painel."}
                   </span>
                 </DialogDescription>
               </DialogHeader>
               {paymentEdit.removeOnly ? (
-                <p className="break-words text-sm">Motivo registrado: {paymentEdit.savedReason}</p>
+                <p className="break-words text-sm">{paymentEditLabel(paymentEdit.login)}</p>
               ) : (
-                <div className="grid gap-2">
-                  <Label htmlFor="vt-non-payment-reason">Motivo do não pagamento</Label>
-                  <Input
-                    id="vt-non-payment-reason"
-                    required
-                    maxLength={VT_NON_PAYMENT_REASON_MAX}
-                    placeholder="Ex.: Férias"
-                    value={paymentEdit.reason}
-                    disabled={busy}
-                    onChange={(event) => {
-                      setFeedback(undefined);
-                      setPaymentEdit({ ...paymentEdit, reason: event.target.value });
-                    }}
-                  />
-                </div>
+                <>
+                  {paymentAdjustments !== undefined && (
+                    <div className="grid gap-2">
+                      <div className="rounded-md border border-border bg-muted/40 p-3 text-sm">
+                        <span className="text-muted-foreground">Valor calculado: </span>
+                        <strong>
+                          {paymentEdit.calculatedTotal === null
+                            ? "Pendente"
+                            : formatMoney(paymentEdit.calculatedTotal)}
+                        </strong>
+                      </div>
+                      <Label htmlFor="vt-payment-mode">Tipo de ajuste</Label>
+                      <select
+                        id="vt-payment-mode"
+                        className={fieldClass}
+                        value={paymentEdit.mode}
+                        disabled={busy}
+                        onChange={(event) => {
+                          const mode = event.target.value === "amount" ? "amount" : "excluded";
+                          setFeedback(undefined);
+                          setPaymentEdit({ ...paymentEdit, mode });
+                        }}
+                      >
+                        <option value="amount" disabled={!canAdjustAmount}>
+                          Ajustar valor
+                        </option>
+                        <option value="excluded">Não pagar</option>
+                      </select>
+                      {!canAdjustAmount && (
+                        <p className="text-xs text-muted-foreground">
+                          Resolva as pendências do técnico para ajustar o valor calculado.
+                        </p>
+                      )}
+                    </div>
+                  )}
+                  {paymentEdit.mode === "amount" ? (
+                    <div className="grid gap-2">
+                      <Label htmlFor="vt-manual-payment-amount">Novo valor final (R$)</Label>
+                      <Input
+                        id="vt-manual-payment-amount"
+                        inputMode="decimal"
+                        autoComplete="off"
+                        required
+                        maxLength={24}
+                        placeholder="Ex.: 280,00"
+                        aria-describedby="vt-manual-payment-hint"
+                        aria-invalid={!!paymentEdit.amount && newPaymentCents === undefined}
+                        value={paymentEdit.amount}
+                        disabled={busy}
+                        onChange={(event) => {
+                          setFeedback(undefined);
+                          setPaymentEdit({ ...paymentEdit, amount: event.target.value });
+                        }}
+                      />
+                      <p id="vt-manual-payment-hint" className="text-xs text-muted-foreground">
+                        Informe de R$ 0,01 a {formatMoney(VT_MANUAL_PAYMENT_MAX_CENTS)}. Para zerar
+                        o valor, escolha “Não pagar”.
+                      </p>
+                    </div>
+                  ) : (
+                    <div className="grid gap-2">
+                      <Label htmlFor="vt-non-payment-reason">Motivo do não pagamento</Label>
+                      <Input
+                        id="vt-non-payment-reason"
+                        required
+                        maxLength={VT_NON_PAYMENT_REASON_MAX}
+                        placeholder="Ex.: Férias"
+                        aria-describedby="vt-non-payment-hint"
+                        value={paymentEdit.reason}
+                        disabled={busy}
+                        onChange={(event) => {
+                          setFeedback(undefined);
+                          setPaymentEdit({ ...paymentEdit, reason: event.target.value });
+                        }}
+                      />
+                      <p id="vt-non-payment-hint" className="text-xs text-muted-foreground">
+                        O pagamento final será R$ 0,00. O motivo aparecerá no fechamento.
+                      </p>
+                    </div>
+                  )}
+                </>
               )}
               {(paymentEditOutdated || feedback?.ok === false) && (
                 <p role="alert" className="text-sm text-destructive">
@@ -1224,7 +1374,7 @@ export function VtRevisitas() {
                     : feedback?.message}
                 </p>
               )}
-              <DialogFooter className="gap-2">
+              <DialogFooter className="flex-wrap gap-2 sm:space-x-0">
                 <Button
                   type="button"
                   variant="outline"
@@ -1233,22 +1383,26 @@ export function VtRevisitas() {
                 >
                   Cancelar
                 </Button>
-                {paymentEdit.savedReason && (
+                {paymentEdit.hasAdjustment && (
                   <Button
                     type="button"
                     variant="secondary"
                     disabled={!canEditPayment || paymentEditOutdated}
-                    onClick={() => savePaymentEdit(null)}
+                    onClick={() => savePaymentEdit({ mode: "automatic" })}
                   >
-                    {paymentEdit.removeOnly ? "Remover exceção" : "Voltar ao cálculo normal"}
+                    {paymentEdit.removeOnly ? "Remover ajuste" : "Voltar ao cálculo normal"}
                   </Button>
                 )}
                 {!paymentEdit.removeOnly && (
                   <Button
                     type="submit"
-                    disabled={!newPaymentReason || !canEditPayment || paymentEditOutdated}
+                    disabled={!newPaymentChange || !canEditPayment || paymentEditOutdated}
                   >
-                    {paymentEdit.savedReason ? "Salvar motivo" : "Marcar como não pagar"}
+                    {paymentEdit.mode === "amount"
+                      ? "Salvar valor"
+                      : paymentEdit.savedReason
+                        ? "Salvar motivo"
+                        : "Marcar como não pagar"}
                   </Button>
                 )}
               </DialogFooter>
