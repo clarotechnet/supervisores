@@ -1,4 +1,5 @@
-import { presentationCityLabel, type QQRecord, type TCRecord } from "./quality-math";
+import type { QQRecord, TCRecord } from "./quality-math";
+import { qualityCityKey, qualityCityOptions } from "./quality-city";
 import { normalizeLogin, type QualityLogin } from "./quality-directory";
 import {
   emptyQualityFilters,
@@ -52,9 +53,7 @@ export function buildQualitySlides(
           qqUnitPass(r.un, qqUnits) &&
           supervisorPass(r.lt),
       );
-  const cities = [...new Set(q.map((r) => qualityCity(r.lt, r.ci, index)).filter(Boolean))].sort(
-    (a, b) => a.localeCompare(b, "pt-BR"),
-  );
+  const cities = qualityCityOptions(q.map((r) => qualityCity(r.lt, r.ci, index)));
   const deck: QualitySlide[] = cities.flatMap((city) =>
     QUALITY_SLIDE_FRONTS.map(([front, label]) => ({
       panel: "qq",
@@ -72,6 +71,7 @@ export function buildQualitySlides(
       duration: 90000,
     });
   const teams = new Map<string, Set<string>>();
+  const teamCities = new Set<string>();
   for (const row of tc) {
     if (
       !qualityPeriodPass(`${row.year}-${String(row.month).padStart(2, "0")}`, row.day, filters) ||
@@ -79,15 +79,15 @@ export function buildQualitySlides(
       !supervisorPass(row.login)
     )
       continue;
-    const city = presentationCityLabel(
-      qualityTCRecordCity(row.login, row.city, index, technicalVisit),
-    );
-    if (!city || !row.login) continue;
-    if (!teams.has(city)) teams.set(city, new Set());
-    teams.get(city)!.add(index.get(normalizeLogin(row.login))?.supervisor || "Sem supervisor");
+    const city = qualityTCRecordCity(row.login, row.city, index, technicalVisit);
+    const key = qualityCityKey(city);
+    if (!key || !row.login) continue;
+    teamCities.add(city);
+    if (!teams.has(key)) teams.set(key, new Set());
+    teams.get(key)!.add(index.get(normalizeLogin(row.login))?.supervisor || "Sem supervisor");
   }
-  for (const city of [...teams.keys()].sort((a, b) => a.localeCompare(b, "pt-BR")))
-    for (const supervisor of [...teams.get(city)!].sort(
+  for (const city of qualityCityOptions(teamCities))
+    for (const supervisor of [...teams.get(qualityCityKey(city))!].sort(
       (a, b) =>
         Number(a === "Sem supervisor") - Number(b === "Sem supervisor") ||
         a.localeCompare(b, "pt-BR"),

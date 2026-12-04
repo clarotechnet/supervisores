@@ -1,6 +1,7 @@
 // Reviewed reference e2a41044c855276006e3d977a81bbd10ca220f96a720b7dfedf1f6888fde7dd2; generated visual engine. No personal seed data.
 import { referenceCertificationRule, referenceProductivityTarget } from "../reference-certification-rule";
 import { referenceCityMembers } from "../reference-city-members";
+import { qualityCityKey, qualityCityLabel as presentationCityLabel, qualityCityOptions } from "../../../lib/quality-city";
 import { referenceTCMonth } from "../reference-tc-month";
 import { referenceMonthSelection } from "../reference-month-selection";
 import { referenceTCClosing, referenceTCRecordMonth, referenceTCPeriodDescription } from "../reference-tc-period";
@@ -216,32 +217,25 @@ function aggregate(rows){
     $('#btnRules').onclick = rules; $('#btnExport').onclick = exportResult; $('#btnUnmapped').onclick = exportUnmapped; $('#btnReset').onclick = resetFilters; $('#btnPreset').onclick = preset; $('#btnCad').onclick = () => $('#cadInput').click(); $('#cadInput').onchange = e => { if (e.target.files[0]) importCadastro(e.target.files[0]); e.target.value = '' }; $('#btnClear').onclick = () => { if (!confirm('Limpar toda a base carregada deste HTML?')) return; state.rows = []; state.keys.clear(); state.files = []; state.ready = true; state.multi.city.clear(); state.multi.group.clear(); state.multi.type.clear(); initFilters(false); render(); $('#fileMeta').textContent = 'Base limpa. Arraste novos CSVs para continuar.' }; $('#modalClose').onclick = () => $('#modal').classList.remove('show'); $('#modal').onclick = e => { if (e.target === $('#modal')) $('#modal').classList.remove('show') }; document.addEventListener('click', e => { if (!e.target.closest('.multi')) $$('.multi').forEach(x => x.classList.remove('open')) });
 
     /* ===== APRESENTAÇÃO: RESULTADO CENTRAL ===== */
-    function presentationCityLabel(v){
-      const raw=String(v||'').trim();
-      const n=raw.toLocaleUpperCase('pt-BR');
-      if(!n)return '';
-      if(n==='NATAL'||n==='PARNAMIRIM'||n==='NATAL / PARNAMIRIM'||n==='NATAL/PARNAMIRIM') return 'Natal / Parnamirim';
-      return raw;
-    }
     function presentationCityMembers(label){
       return referenceCityMembers(label,state.rows.map(row=>row.city));
     }
     function presentationSelectedCityLabel(){
       if(!state.multi.city.size) return '';
-      const grouped=uniq([...state.multi.city].map(presentationCityLabel));
+      const grouped=qualityCityOptions(state.multi.city);
       return grouped.length===1 ? grouped[0] : '';
     }
     const __presentationRequestedCity = new URLSearchParams(location.search).get('cidade') || '';
     let __presentationCityApplied = false;
     const __baseRenderPresentation = render;
-    function presentationCityList(){ return uniq(state.rows.map(x=>presentationCityLabel(x.city)).filter(Boolean)).sort((a,b)=>a.localeCompare(b,'pt-BR')); }
+    function presentationCityList(){ return qualityCityOptions(state.rows.map(x=>x.city)); }
     function updatePresentationCityStrip(){
       const root=$('#presentationCityStrip'); if(!root) return;
       const cities=presentationCityList();
-      let selected=presentationSelectedCityLabel();
+      const selected=qualityCityKey(presentationSelectedCityLabel());
       root.innerHTML='<span class="city-label">Cidade</span>'+[
         `<button class="presentation-city-btn ${!selected?'on':''}" data-city="">Todas</button>`,
-        ...cities.map(c=>`<button class="presentation-city-btn ${selected===c?'on':''}" data-city="${esc(c)}">${esc(c)}</button>`)
+        ...cities.map(c=>`<button class="presentation-city-btn ${selected===qualityCityKey(c)?'on':''}" data-city="${esc(c)}">${esc(c)}</button>`)
       ].join('');
       root.querySelectorAll('[data-city]').forEach(b=>b.onclick=()=>{
         const city=presentationCityLabel(b.dataset.city);
@@ -257,8 +251,8 @@ function aggregate(rows){
       if(!__presentationCityApplied && state.rows.length){
         __presentationCityApplied=true;
         if(__presentationRequestedCity){
-          const reqGroup=presentationCityLabel(__presentationRequestedCity);
-          const match=presentationCityList().find(c=>presentationCityLabel(c).toLocaleUpperCase('pt-BR')===reqGroup.toLocaleUpperCase('pt-BR'));
+          const reqGroup=qualityCityKey(__presentationRequestedCity);
+          const match=presentationCityList().find(c=>qualityCityKey(c)===reqGroup);
           if(match){state.multi.city.clear();presentationCityMembers(match).forEach(v=>state.multi.city.add(v));}
         }
       }
@@ -755,12 +749,13 @@ window.setUnifiedUnits=function(values){
  const locks=new Map(),filterIds=['fBaseUnit','fUf','fCompany','fSub','fMap','fSearch'];
  const periodRows=()=>state.rows.filter(r=>tcDatePass(r)&&tcMonthPass(r));
  function list(){
-  const cities=new Map();
+  const cities=new Map(),names=new Set();
   for(const r of periodRows()){
-   const city=presentationCityLabel(r.city);if(!city||!r.login)continue;
-   if(!cities.has(city))cities.set(city,new Set());cities.get(city).add(svFor(r.login));
+   const key=qualityCityKey(r.city);if(!key||!r.login)continue;
+   names.add(r.city);
+   if(!cities.has(key))cities.set(key,new Set());cities.get(key).add(svFor(r.login));
   }
-  return [...cities.keys()].sort((a,b)=>a.localeCompare(b,'pt-BR')).flatMap(city=>[...cities.get(city)].sort((a,b)=>(a===SV_UNASSIGNED)-(b===SV_UNASSIGNED)||a.localeCompare(b,'pt-BR')).map(supervisor=>({panel:'tc',city,supervisor,label:supervisor,duration:30000})));
+  return qualityCityOptions(names).flatMap(city=>[...cities.get(qualityCityKey(city))].sort((a,b)=>(a===SV_UNASSIGNED)-(b===SV_UNASSIGNED)||a.localeCompare(b,'pt-BR')).map(supervisor=>({panel:'tc',city,supervisor,label:supervisor,duration:30000})));
  }
  function lock(){for(const el of document.querySelectorAll('#presentationCityStrip,#tcSupervisorControls,#tcTools,#tcProjectionToolbar')){if(!locks.has(el))locks.set(el,el.getAttribute('inert'));el.setAttribute('inert','');}}
  function unlock(){for(const [el,old]of locks){if(old===null)el.removeAttribute('inert');else el.setAttribute('inert',old);}locks.clear();}
@@ -777,8 +772,9 @@ window.setUnifiedUnits=function(values){
    return snapshot;
   },
   show(slide){
-   if(!active||slide.panel!=='tc'||!slide.city||!slide.supervisor||!list().some(s=>s.city===slide.city&&s.supervisor===slide.supervisor))return false;
-   state.multi.city.clear();for(const r of state.rows)if(presentationCityLabel(r.city)===slide.city)state.multi.city.add(r.city);
+   const key=qualityCityKey(slide.city);
+   if(!active||slide.panel!=='tc'||!key||!slide.supervisor||!list().some(s=>qualityCityKey(s.city)===key&&s.supervisor===slide.supervisor))return false;
+   state.multi.city.clear();presentationCityMembers(slide.city).forEach(city=>state.multi.city.add(city));
    tcSupervisors.clear();tcSupervisors.add(slide.supervisor);tcSupervisorMode=false;state.view='panel';state.focus=null;
    closeDetails();syncCompanyOptions();render();
    requestAnimationFrame(()=>{document.scrollingElement?.scrollTo?.(0,0);for(const el of document.querySelectorAll('#panelView .tablewrap,#panelView .table-wrap,#panelView .tc-table-scroll')){el.scrollTop=0;el.scrollLeft=0;}});

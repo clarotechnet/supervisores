@@ -91,11 +91,60 @@ for (const [kind, id, name] of [
   );
   if (/[A-Za-z0-9+/]{5000}/.test(code))
     throw Error("Unexpected embedded dataset remains in " + kind);
+  // Both panels compare and group cities with the same view-only identity.
+  const oldCityLabel = code.match(/^([ \t]*)function presentationCityLabel\(v\)\{[\s\S]*?^\1\}/m);
+  if (!oldCityLabel) throw Error("Review the city label in the " + kind + " reference.");
+  code = code.replace(
+    oldCityLabel[0],
+    kind === "qq"
+      ? "function qqCityPass(r,key){return !key||qualityCityKey(recCity(r))===key;}"
+      : "",
+  );
   if (kind === "qq") {
     const adapt = (from, to) => {
       if (!code.includes(from)) throw Error("Review the QQ supervisor adapter before porting.");
       code = code.replace(from, to);
     };
+    adapt(
+      "[...new Set(RECS.map(r=>presentationCityLabel(recCity(r))).filter(Boolean))].sort((a,b)=>a.localeCompare(b,'pt-BR'))",
+      "qualityCityOptions(RECS.map(recCity))",
+    );
+    adapt(
+      "if(S.city)S.city=presentationCityLabel(S.city); if(S.city&&!cities.includes(S.city))S.city='';",
+      "if(S.city){const key=qualityCityKey(S.city);S.city=cities.find(c=>qualityCityKey(c)===key)||'';}",
+    );
+    adapt(
+      "const cityBase=S.city?baseAll.filter(r=>presentationCityLabel(recCity(r))===S.city):baseAll;",
+      "const cityKey=qualityCityKey(S.city),cityBase=cityKey?baseAll.filter(r=>qqCityPass(r,cityKey)):baseAll;",
+    );
+    adapt(
+      "const focus=S.city?data.filter(r=>presentationCityLabel(recCity(r))===S.city):data;",
+      "const cityKey=qualityCityKey(S.city),focus=cityKey?data.filter(r=>qqCityPass(r,cityKey)):data;",
+    );
+    adapt(
+      "const cities=[...new Set(ctx.data.map(r=>presentationCityLabel(recCity(r))).filter(Boolean))].sort();",
+      "const cities=qualityCityOptions(ctx.data.map(recCity)),cityKey=qualityCityKey(S.city);",
+    );
+    adapt(
+      "data-gg-city=\"\" class=\"${!S.city?'on':''}\"",
+      "data-gg-city=\"\" class=\"${!cityKey?'on':''}\"",
+    );
+    adapt(
+      "data-gg-city=\"${qqEscape(c)}\" class=\"${S.city===c?'on':''}\"",
+      "data-gg-city=\"${qqEscape(c)}\" class=\"${cityKey===qualityCityKey(c)?'on':''}\"",
+    );
+    adapt(
+      "[...new Set(rows.map(r=>presentationCityLabel(recCity(r))).filter(Boolean))].sort((a,b)=>a.localeCompare(b,'pt-BR'))",
+      "qualityCityOptions(rows.map(recCity))",
+    );
+    adapt(
+      "   if(slide.panel==='qq'&&(!slide.city||!fronts.some(([f])=>f===slide.front)||!periodRows().some(r=>presentationCityLabel(recCity(r))===slide.city)))return false;",
+      "   const cityKey=qualityCityKey(slide.city);\n   if(slide.panel==='qq'&&(!cityKey||!fronts.some(([f])=>f===slide.front)||!periodRows().some(r=>qqCityPass(r,cityKey))))return false;",
+    );
+    adapt(
+      "S.city=slide.panel==='general'?'':slide.city;",
+      "S.city=slide.panel==='general'?'':presentationCityLabel(slide.city);",
+    );
     adapt(
       "if(S.view==='logins')svReconcileSelection",
       "if(S.view==='logins'&&!presenting)svReconcileSelection",
@@ -167,12 +216,67 @@ for (const [kind, id, name] of [
       '${H-7}" text-anchor="middle" fill="#555" font-size="12">${i.l}</text>`});',
       '${H-7}" text-anchor="middle" fill="#555" font-size="12">${i.l}</text>`;if(frontChart)s+=\'</g>\';});',
     );
+    // Bind the ranking to the same scoped period rows as the original login matrix.
+    adapt("   <h3>LOGINS | EVOLUÇÃO DIÁRIA NO PERÍODO</h3>", "   ${qqLoginMatrixHeading}");
+    const loginDayBinding = " document.querySelectorAll('[data-login-day]').forEach(bar=>{";
+    adapt(
+      loginDayBinding,
+      " const rankingDates=[qqDates.start,qqDates.end].map(d=>d?d.split('-').reverse().join('/'):'');\n" +
+        " const rankingContext=[S.city||'Todas as cidades',periodLabel,rankingDates[0]?'De '+rankingDates[0]:'',rankingDates[1]?'Até '+rankingDates[1]:''].filter(Boolean).join(' · ');\n" +
+        " qqLoginRanking.bind(visibleRows,{front:NM[f],indicator:key==='q'?'%Qualificada':'%Quebra',context:rankingContext,rate:v=>pct(v,2),affected:r=>affectedLabel(r.month)},\n" +
+        "  (r,back)=>qqOpenOrders(r.login,r.recs,null,`${NM[f]} · Período ${periodLabel} · ${lab}: ${pct(r.monthVal,2)} · ${affectedLabel(r.month)} afetada(s) / ${r.month.n} OS`,back,'← Voltar ao ranking'));\n" +
+        loginDayBinding,
+    );
+    adapt(
+      " modal.setAttribute('aria-hidden','true');\n document.body.style.overflow='';\n}",
+      " modal.setAttribute('aria-hidden','true');\n document.body.style.overflow='';\n qqLoginRanking.restoreFocus();\n}",
+    );
+    adapt(
+      "function closeDetails(){const modal=$('catModal');modal?.classList.remove('on');modal?.setAttribute('aria-hidden','true');document.body.style.overflow='';qqEvolutionPickerOpen=false;}",
+      "function closeDetails(){closeCategoryModal();qqEvolutionPickerOpen=false;}",
+    );
   }
   if (kind === "tc") {
     const adapt = (from, to) => {
       if (!code.includes(from)) throw Error("Review the TC filter adapter before porting.");
       code = code.replace(from, to);
     };
+    adapt(
+      "uniq([...state.multi.city].map(presentationCityLabel))",
+      "qualityCityOptions(state.multi.city)",
+    );
+    adapt(
+      "uniq(state.rows.map(x=>presentationCityLabel(x.city)).filter(Boolean)).sort((a,b)=>a.localeCompare(b,'pt-BR'))",
+      "qualityCityOptions(state.rows.map(x=>x.city))",
+    );
+    adapt(
+      "let selected=presentationSelectedCityLabel();",
+      "const selected=qualityCityKey(presentationSelectedCityLabel());",
+    );
+    adapt(
+      "class=\"presentation-city-btn ${selected===c?'on':''}\"",
+      "class=\"presentation-city-btn ${selected===qualityCityKey(c)?'on':''}\"",
+    );
+    adapt(
+      "const reqGroup=presentationCityLabel(__presentationRequestedCity);",
+      "const reqGroup=qualityCityKey(__presentationRequestedCity);",
+    );
+    adapt(
+      "presentationCityLabel(c).toLocaleUpperCase('pt-BR')===reqGroup.toLocaleUpperCase('pt-BR')",
+      "qualityCityKey(c)===reqGroup",
+    );
+    adapt(
+      "  const cities=new Map();\n  for(const r of periodRows()){\n   const city=presentationCityLabel(r.city);if(!city||!r.login)continue;\n   if(!cities.has(city))cities.set(city,new Set());cities.get(city).add(svFor(r.login));",
+      "  const cities=new Map(),names=new Set();\n  for(const r of periodRows()){\n   const key=qualityCityKey(r.city);if(!key||!r.login)continue;\n   names.add(r.city);\n   if(!cities.has(key))cities.set(key,new Set());cities.get(key).add(svFor(r.login));",
+    );
+    adapt(
+      "[...cities.keys()].sort((a,b)=>a.localeCompare(b,'pt-BR')).flatMap(city=>[...cities.get(city)]",
+      "qualityCityOptions(names).flatMap(city=>[...cities.get(qualityCityKey(city))]",
+    );
+    adapt(
+      "   if(!active||slide.panel!=='tc'||!slide.city||!slide.supervisor||!list().some(s=>s.city===slide.city&&s.supervisor===slide.supervisor))return false;\n   state.multi.city.clear();for(const r of state.rows)if(presentationCityLabel(r.city)===slide.city)state.multi.city.add(r.city);",
+      "   const key=qualityCityKey(slide.city);\n   if(!active||slide.panel!=='tc'||!key||!slide.supervisor||!list().some(s=>qualityCityKey(s.city)===key&&s.supervisor===slide.supervisor))return false;\n   state.multi.city.clear();presentationCityMembers(slide.city).forEach(city=>state.multi.city.add(city));",
+    );
     adapt(
       "if(state.ready)svReconcileSelection(tcSupervisors",
       "if(state.ready&&!document.body.classList.contains('presentation-mode'))svReconcileSelection(tcSupervisors",
@@ -443,17 +547,18 @@ for (const [kind, id, name] of [
   };
   window.getUnifiedSupervisors = () => {
     const units=getMulti('fUn'),clusters=getMulti('fCl'),months=getMulti('fMes');
-    const rows=RECS.filter(row=>qqDatePass(row)&&units.includes(row.un)&&clusters.includes(row.cl)&&months.includes(row.d.slice(0,7))&&(!S.city||presentationCityLabel(recCity(row))===S.city));
+    const cityKey=qualityCityKey(S.city);
+    const rows=RECS.filter(row=>qqDatePass(row)&&units.includes(row.un)&&clusters.includes(row.cl)&&months.includes(row.d.slice(0,7))&&qqCityPass(row,cityKey));
     return {supervisors:[...svCounts(rows,'lt')].map(([name,logins])=>({name,count:logins.size})),selected:[...S.supervisors]};
   };
   window.setUnifiedSupervisors = values => {
     S.supervisors.clear();values.forEach(value=>S.supervisors.add(value));S.login=null;S.loginSearch='';draw();
   };
   const qqDrawBeforeUnifiedSupervisor=draw;
-  draw=function(){qqDrawBeforeUnifiedSupervisor();window.parent.refreshUnifiedMonth?.();};
+  draw=function(){if(qqLoginRanking.isOpen())closeCategoryModal();qqDrawBeforeUnifiedSupervisor();window.parent.refreshUnifiedMonth?.();};
   window.redraw = () => draw();
   window.isModalOpen = () => $('catModal').classList.contains('on');
-  window.closeModal = () => {$('catModal').classList.remove('on');$('catModal').setAttribute('aria-hidden','true');document.body.style.overflow='';};
+  window.closeModal = closeCategoryModal;
   window.getProjectState = () => ({rows:RECS,context:qqGeneralContext()});
   window.openDataAudit = tcCount => {
     $('catModalTitle').textContent='Conferência dos dados';
@@ -501,8 +606,11 @@ for (const [kind, id, name] of [
   const imports =
     kind === "tc"
       ? 'import { referenceCertificationRule, referenceProductivityTarget } from "../reference-certification-rule";\nimport { referenceCityMembers } from "../reference-city-members";\nimport { referenceTCMonth } from "../reference-tc-month";\nimport { referenceMonthSelection } from "../reference-month-selection";\nimport { referenceTCClosing, referenceTCRecordMonth, referenceTCPeriodDescription } from "../reference-tc-period";\n'
-      : 'import { qqChartPointMarkup, wireQQChartDrilldown } from "../reference-qq-charts";\nimport { bindQQMigrationGoal } from "../reference-qq-goals";\n';
-  const output = `// Reviewed reference ${hash}; generated visual engine. No personal seed data.\n${imports}export function ${name}(environment) {\nconst {document,window,localStorage,location,ResizeObserver,setTimeout,clearTimeout,requestAnimationFrame}=environment;\n${code}\n${load}\nreturn window;\n}\n`;
+      : 'import { qqChartPointMarkup, wireQQChartDrilldown } from "../reference-qq-charts";\nimport { bindQQMigrationGoal } from "../reference-qq-goals";\nimport { createQQLoginRanking, qqLoginMatrixHeading } from "../reference-qq-login-ranking";\n';
+  const setup = kind === "qq" ? "const qqLoginRanking=createQQLoginRanking(document);\n" : "";
+  const cityImport =
+    'import { qualityCityKey, qualityCityLabel as presentationCityLabel, qualityCityOptions } from "../../../lib/quality-city";\n';
+  const output = `// Reviewed reference ${hash}; generated visual engine. No personal seed data.\n${imports}${cityImport}export function ${name}(environment) {\nconst {document,window,localStorage,location,ResizeObserver,setTimeout,clearTimeout,requestAnimationFrame}=environment;\n${setup}${code}\n${load}\nreturn window;\n}\n`;
   fs.writeFileSync(`${folder}/${kind}-engine.js`, output);
   fs.writeFileSync(
     `${folder}/${kind}-engine.d.ts`,

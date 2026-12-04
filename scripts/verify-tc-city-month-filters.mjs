@@ -12,7 +12,7 @@ const tc = [9, 10, 11].flatMap((month) =>
   [
     ["REC", "Recife", 200],
     ["GOI", "GOIANIA", 100],
-    ["SHARED", "Recife", 180],
+    ["SHARED", "RECIFE", 180],
     ["SHARED", "GOIANIA", 80],
   ].map(([login, city, points], index) => ({
     login,
@@ -20,8 +20,8 @@ const tc = [9, 10, 11].flatMap((month) =>
     company: "JCR-DMV",
     baseUnit: "JCR-DMV",
     mapSource: "base",
-    qr: city === "Recife" ? "0" : "1",
-    tnum: city === "Recife" ? "100" : "80",
+    qr: city.toUpperCase() === "RECIFE" ? "0" : "1",
+    tnum: city.toUpperCase() === "RECIFE" ? "100" : "80",
     tden: "100",
     points: String(points),
     day: `2026-${String(month).padStart(2, "0")}-05`,
@@ -152,6 +152,7 @@ try {
   const city = (name) => cityStrip.locator(`[data-city="${name}"]`);
   await city("GOIANIA").waitFor();
   assert.equal(await city("Recife").count(), 1);
+  assert.equal(await city("RECIFE").count(), 0);
   await city("Recife").click();
   assert.equal(await root.locator("#tbody tr").count(), 2);
   assert.equal(await root.locator('[data-tc-current-login="GOI"]').count(), 0);
@@ -250,6 +251,7 @@ try {
         sourceCityOverridesRegistryOnlyInQQTC: true,
         recifeAndGoianiaSeparated: true,
         sharedLoginSeparatedByAttendance: true,
+        cityCaseVariantsShareOneOption: true,
         allMonthsToggle: true,
         nativeAndSharedPickers: true,
         keyboardAndPresentation: true,
