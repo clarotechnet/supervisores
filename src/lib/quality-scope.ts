@@ -1,4 +1,5 @@
-import { norm, presentationCityLabel } from "./quality-math";
+import { norm } from "./quality-math";
+import { qualityCityLabel } from "./quality-city";
 import { normalizeLogin, type QualityLogin } from "./quality-directory";
 
 // The supplied workbook uses the base DMV unit for Adesão. ADM, VT, MDU
@@ -10,7 +11,7 @@ export function qqUnitPass(unit: string, selected: readonly string[]): boolean {
   return selected.length ? selected.includes(unit) : isQQAdhesionUnit(unit);
 }
 export function qualityCity(login: string, city: string, index: Map<string, QualityLogin>): string {
-  return presentationCityLabel(index.get(normalizeLogin(login))?.city || city);
+  return qualityCityLabel(index.get(normalizeLogin(login))?.city || city);
 }
 
 /** QQ TC uses the attendance municipality, even if the technician's home base differs. */

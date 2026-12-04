@@ -2,3 +2,132 @@
   outline: 2px solid #1d63b7;
   outline-offset: -2px;
 }
+
+.qq-login-matrix-heading {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px 12px;
+  margin-bottom: 8px;
+}
+
+.qq-login-matrix-heading h3 {
+  margin: 0;
+}
+
+#qqLoginRanking {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  padding: 6px 11px;
+  border: 1px solid #f0c3c8;
+  border-radius: 8px;
+  background: #fff3f4;
+  color: #a32036;
+  font: inherit;
+  font-size: 12px;
+  font-weight: 700;
+  cursor: pointer;
+}
+
+#qqLoginRanking:hover {
+  background: #ffe5e9;
+}
+
+.qq-ranking-note {
+  margin: 0 0 10px;
+  color: var(--mut, #526071);
+  font-size: 13px;
+}
+
+.qq-ranking-scroll {
+  max-height: calc(var(--reference-viewport) * 0.57);
+  overflow: auto;
+  border: 1px solid #dee3e9;
+  border-radius: 9px;
+}
+
+.qq-ranking-table {
+  width: 100%;
+  min-width: 310px;
+  border-spacing: 0;
+  color: #152238;
+  font-size: 13px;
+  font-variant-numeric: tabular-nums;
+}
+
+.qq-ranking-table th,
+.qq-ranking-table td {
+  padding: 8px 12px;
+  border-bottom: 1px solid #e6eaf0;
+  text-align: right;
+}
+
+.qq-ranking-table th {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  background: #f2f5f8;
+  font-weight: 750;
+}
+
+.qq-ranking-table :is(th, td):first-child {
+  width: 100%;
+  text-align: left;
+}
+
+.qq-ranking-table tr:last-child td {
+  border-bottom: 0;
+}
+
+.qq-ranking-table tbody tr {
+  cursor: pointer;
+}
+
+.qq-ranking-table tbody tr:is(:hover, :focus-within) {
+  background: #fff4f5;
+}
+
+.qq-ranking-table .qq-ranking-rate {
+  font-weight: 750;
+  white-space: nowrap;
+}
+
+.qq-ranking-person {
+  display: grid;
+  gap: 2px;
+  width: 100%;
+  padding: 3px 0;
+  border: 0;
+  border-radius: 3px;
+  background: none;
+  color: #9b1b31;
+  font: inherit;
+  font-weight: 700;
+  text-align: left;
+  overflow-wrap: anywhere;
+  cursor: pointer;
+}
+
+.qq-ranking-person small {
+  color: #526071;
+  font-size: 11px;
+  font-weight: 500;
+}
+
+:is(#qqLoginRanking, .qq-ranking-person):focus-visible {
+  outline: 2px solid #1d63b7;
+  outline-offset: 2px;
+}
+
+@container quality-frame (max-width: 600px) {
+  .qq-ranking-table {
+    min-width: 0;
+    font-size: 12px;
+  }
+
+  .qq-ranking-table :is(th, td) {
+    padding: 7px 5px;
+  }
+}

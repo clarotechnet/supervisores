@@ -1,7 +1,37 @@
 import { describe, expect, it } from "vitest";
 import { referenceCityMembers } from "../src/components/quality/reference-city-members";
+import { qualityCityKey, qualityCityOptions } from "../src/lib/quality-city";
 
-describe("cidades do cadastro no filtro do Técnico Certificado", () => {
+describe("identidade das cidades no painel de qualidade", () => {
+  it("exibe uma única opção para variações de caixa, acentos e espaços", () => {
+    const values = [
+      "Fortaleza",
+      "FORTALEZA",
+      " fortaleza ",
+      "MOSSORO",
+      "Mossoró",
+      "RECIFE",
+      "Recife",
+      "PARNAMIRIM",
+      "Natal",
+      "NATAL /PARNAMIRIM",
+    ];
+    const expected = ["Fortaleza", "Mossoró", "Natal / Parnamirim", "Recife"];
+    expect(qualityCityOptions(values)).toEqual(expected);
+    expect(qualityCityOptions([...values].reverse())).toEqual(expected);
+    expect(referenceCityMembers("FORTALEZA", values)).toEqual(values.slice(0, 3));
+  });
+
+  it("agrupa outros municípios sem misturar cidades diferentes ou mudar o registro de origem", () => {
+    expect(
+      qualityCityOptions(["GOIANIA", "Goiânia", "goiânia", "São  Gonçalo", "São José", ""]),
+    ).toEqual(["Goiânia", "São Gonçalo", "São José"]);
+    expect(qualityCityKey("SAO GONÇALO")).toBe(qualityCityKey("São  Gonçalo"));
+    expect(qualityCityKey("São Gonçalo")).not.toBe(qualityCityKey("São José"));
+    expect(referenceCityMembers("SAO GONCALO", ["São  Gonçalo", "São José"])).toEqual([
+      "São  Gonçalo",
+    ]);
+  });
   it("seleciona nomes individuais e agrupados de Natal/Parnamirim sem perder os cadastrados", () => {
     const available = [
       "Natal",

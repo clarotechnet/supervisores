@@ -38,6 +38,21 @@ describe("recorte padrão de Quebra Qualificada", () => {
   });
 });
 describe("sequência nativa do novo HTML", () => {
+  it("não duplica os slides de uma cidade com grafias de origem diferentes", () => {
+    const qq = [
+      q("FTZ-DMV_01", "2026-10-01", "Fortaleza"),
+      q("FTZ-DMV_01", "2026-10-02", " FORTALEZA "),
+    ];
+    const tc = [t("Z1", "Fortaleza"), t("Z1", "FORTALEZA"), t("Z1", "Recife")];
+    const deck = buildQualitySlides(qq, tc, index, snapshot());
+    expect(deck.filter((slide) => slide.panel === "qq").map((slide) => slide.city)).toEqual(
+      Array(4).fill("Fortaleza"),
+    );
+    expect(deck.filter((slide) => slide.panel === "tc").map((slide) => slide.city)).toEqual([
+      "Fortaleza",
+      "Recife",
+    ]);
+  });
   it("segue cidades/frentes -> consolidado -> cidade/supervisor e durações originais", () => {
     const deck = buildQualitySlides(
       [q(), q("NTL-DMV_VT", "2026-10-01", "Só VT")],

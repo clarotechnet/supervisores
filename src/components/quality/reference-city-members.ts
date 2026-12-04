@@ -1,10 +1,8 @@
-import { norm, presentationCityLabel } from "../../lib/quality-math";
+import { qualityCityKey } from "../../lib/quality-city";
 
 /** Return the actual stored city values belonging to the displayed city group. */
 export function referenceCityMembers(label: string, available: readonly string[]): string[] {
-  const group = norm(presentationCityLabel(label)).replace(/\s+/g, " ");
+  const group = qualityCityKey(label);
   if (!group) return [];
-  return [...new Set(available)].filter(
-    (city) => norm(presentationCityLabel(city)).replace(/\s+/g, " ") === group,
-  );
+  return [...new Set(available)].filter((city) => qualityCityKey(city) === group);
 }

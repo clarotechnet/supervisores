@@ -1,8 +1,11 @@
 // Reviewed reference e2a41044c855276006e3d977a81bbd10ca220f96a720b7dfedf1f6888fde7dd2; generated visual engine. No personal seed data.
 import { qqChartPointMarkup, wireQQChartDrilldown } from "../reference-qq-charts";
 import { bindQQMigrationGoal } from "../reference-qq-goals";
+import { createQQLoginRanking, qqLoginMatrixHeading } from "../reference-qq-login-ranking";
+import { qualityCityKey, qualityCityLabel as presentationCityLabel, qualityCityOptions } from "../../../lib/quality-city";
 export function mountQQ(environment) {
 const {document,window,localStorage,location,ResizeObserver,setTimeout,clearTimeout,requestAnimationFrame}=environment;
+const qqLoginRanking=createQQLoginRanking(document);
 const BUSINESS_UNITS=Object.freeze(["FTZ-DMV_01_VT","FTZ-DMV_01","FTZ-DMV_ADM","MRO-DMV","NTL-DMV_ADM","PWM-DMV_ADM","NTL-DMV","PWM-DMV","NTL-DMV_VT","PWM-DMV_VT","JCR-DMV","JCR-DMV_ADM"]);
 function businessUnitOptions(values=[]){
  return [...new Set([...BUSINESS_UNITS,...values].map(v=>String(v??'').trim()).filter(Boolean))].sort((a,b)=>a.localeCompare(b,'pt-BR'));
@@ -104,13 +107,7 @@ function cityFromRow(r){
  return cityFromUnit(qqSourceUnit(r));
 }
 function recCity(r){return String(r.ci||cityFromUnit(r.un)||'').trim()}
-function presentationCityLabel(v){
- const raw=String(v||'').trim();
- const n=norm(raw).replace(/\s+/g,' ');
- if(!n)return '';
- if(n==='NATAL'||n==='PARNAMIRIM'||n==='NATAL / PARNAMIRIM'||n==='NATAL/PARNAMIRIM')return 'Natal / Parnamirim';
- return raw;
-}
+function qqCityPass(r,key){return !key||qualityCityKey(recCity(r))===key;}
 function toRec(r){
  const gf=generalFront(r),f=gf==='PME'?'ND':gf;
  const d=ymd(r.DAT_AGENDA);if(!f||!d)return null;
@@ -222,6 +219,7 @@ function closeCategoryModal(){
  modal.classList.remove('on');
  modal.setAttribute('aria-hidden','true');
  document.body.style.overflow='';
+ qqLoginRanking.restoreFocus();
 }
 document.addEventListener('click',e=>{
  if(e.target?.id==='catModalClose'||e.target?.id==='catModal')closeCategoryModal();
@@ -362,7 +360,7 @@ $('clr').onclick=()=>{RECS=[];qqSaveVersion++;try{localStorage.setItem('dashQual
 
 /* ===== APRESENTAÇÃO: DUAS MÉTRICAS NA MESMA TELA + FOCO POR CIDADE ===== */
 function presentationCities(){
- return [...new Set(RECS.map(r=>presentationCityLabel(recCity(r))).filter(Boolean))].sort((a,b)=>a.localeCompare(b,'pt-BR'));
+ return qualityCityOptions(RECS.map(recCity));
 }
 function setPresentationCity(city){
  S.city=presentationCityLabel(city)||'';
@@ -376,7 +374,7 @@ function setPresentationCity(city){
 function renderPresentationCityStrip(){
  const root=$('cityStrip');if(!root)return;
  const cities=presentationCities();
- if(S.city)S.city=presentationCityLabel(S.city); if(S.city&&!cities.includes(S.city))S.city='';
+ if(S.city){const key=qualityCityKey(S.city);S.city=cities.find(c=>qualityCityKey(c)===key)||'';}
  root.innerHTML='<span class="city-label">Cidade</span>'+[
   `<button class="city-btn ${!S.city?'on':''}" data-city="">Todas</button>`,
   ...cities.map(c=>`<button class="city-btn ${S.city===c?'on':''}" data-city="${String(c).replace(/&/g,'&amp;').replace(/"/g,'&quot;').replace(/</g,'&lt;')}">${String(c).replace(/&/g,'&amp;').replace(/</g,'&lt;')}</button>` )
@@ -393,7 +391,7 @@ draw=function(){
  if(!RECS.length||!meses.length){$('kpis').innerHTML='';$('upd').textContent='';$('view').innerHTML='<div class="card empty"><h3>Nenhum dado carregado</h3>Use “Dados / filtros” para importar a planilha QUALIFICADA DMV.</div>';return}
  const meta=QQ_QUALIFIED_GOAL,metaQuebra=QQ_BREAK_GOAL,NM={ND:'Novos Domicílios',MIG:'Migração',PME:'PME',ME:'Mudança de Endereço'};
  const baseAll=RECS.filter(r=>qqDatePass(r)&&uns.includes(r.un)&&cls.includes(r.cl));
- const cityBase=S.city?baseAll.filter(r=>presentationCityLabel(recCity(r))===S.city):baseAll;
+ const cityKey=qualityCityKey(S.city),cityBase=cityKey?baseAll.filter(r=>qqCityPass(r,cityKey)):baseAll;
  if(S.view==='logins'&&!presenting)svReconcileSelection(S.supervisors||new Set(),cityBase.filter(r=>meses.includes(r.d.slice(0,7))),'lt');
  const base=S.view==='logins'||presenting?cityBase.filter(r=>svAllows(S.supervisors,r.lt)):cityBase;
  const ms=[...new Set(base.map(r=>r.d.slice(0,7)))].sort();
@@ -727,7 +725,7 @@ function drawLogins(base,meses,meta,NM){
   </div>
 
   <div class="card">
-   <h3>LOGINS | EVOLUÇÃO DIÁRIA NO PERÍODO</h3>
+   ${qqLoginMatrixHeading}
    <div class="login-click-note">Clique no <b>percentual diário</b> para ver as O.S. daquele login no dia. Clique em <b>Período</b> ou <b>Ver detalhes</b> para consultar as O.S. de todo o período selecionado. Cada célula diária mostra o percentual e, logo abaixo, <b>afetadas / total de OS</b>. Ex.: 33,3% com “1 / 3 OS” significa 1 OS afetada em uma base de 3 OS naquele dia. “Δ início→fim” compara o primeiro com o último dia ativo do login.</div>
    <div class="login-matrix-wrap" style="margin-top:10px">
     <table class="login-matrix">
@@ -737,6 +735,10 @@ function drawLogins(base,meses,meta,NM){
    </div>
   </div>`;
 
+ const rankingDates=[qqDates.start,qqDates.end].map(d=>d?d.split('-').reverse().join('/'):'');
+ const rankingContext=[S.city||'Todas as cidades',periodLabel,rankingDates[0]?'De '+rankingDates[0]:'',rankingDates[1]?'Até '+rankingDates[1]:''].filter(Boolean).join(' · ');
+ qqLoginRanking.bind(visibleRows,{front:NM[f],indicator:key==='q'?'%Qualificada':'%Quebra',context:rankingContext,rate:v=>pct(v,2),affected:r=>affectedLabel(r.month)},
+  (r,back)=>qqOpenOrders(r.login,r.recs,null,`${NM[f]} · Período ${periodLabel} · ${lab}: ${pct(r.monthVal,2)} · ${affectedLabel(r.month)} afetada(s) / ${r.month.n} OS`,back,'← Voltar ao ranking'));
  document.querySelectorAll('[data-login-day]').forEach(bar=>{
   bar.onclick=()=>qqOpenDailyOffenders(selected.byDay[bar.dataset.loginDay]||[],bar.dataset.loginDay,NM[f]);
   bar.onkeydown=e=>{if(e.key==='Enter'||e.key===' '){e.preventDefault();bar.onclick()}};
@@ -1145,7 +1147,7 @@ function qqGeneralContext(){
  const uns=getMulti('fUn'),cls=getMulti('fCl'),selected=getMulti('fMes').sort();
  const data=RECS.filter(r=>qqDatePass(r)&&uns.includes(r.un)&&cls.includes(r.cl)&&['ND','PME','MIG','ME'].includes(r.gf||r.f)&&(!presenting||svAllows(S.supervisors,r.lt)));
  const allMonths=[...new Set(data.map(r=>r.d.slice(0,7)))].sort(),anchor=(selected.length?selected:allMonths).at(-1)||'';
- const focus=S.city?data.filter(r=>presentationCityLabel(recCity(r))===S.city):data;
+ const cityKey=qualityCityKey(S.city),focus=cityKey?data.filter(r=>qqCityPass(r,cityKey)):data;
  const units=qqUnitOptions();if(qqGeneralUnit&&!units.includes(qqGeneralUnit))qqGeneralUnit='';
  const history=qqGeneralUnit?focus.filter(r=>r.un===qqGeneralUnit):focus;
  const scope=history.filter(r=>selected.includes(r.d.slice(0,7))),current=scope;
@@ -1274,8 +1276,8 @@ function qqRenderGeneral(){
  root.classList.toggle('gg-many-units',ctx.displayUnits.length>5);
  root.classList.toggle('gg-monthly-mode',ctx.monthlyMode);
  root.classList.toggle('gg-single-screen',ctx.selected.length===1&&!detailed);
- const cities=[...new Set(ctx.data.map(r=>presentationCityLabel(recCity(r))).filter(Boolean))].sort();
- root.innerHTML=`<div class="gg-toolbar"><div class="gg-heading"><b>QUEBRA QUALIFICADA — VISÃO GERAL</b><small>${periods||'Sem dados'} · ${ctx.current.length.toLocaleString('pt-BR')} O.S. · ${ctx.monthlyMode?'Análise mensal':'Evolução dos últimos 10 dias'} · dados até ${ctx.current.length?ctx.current.map(r=>r.d).sort().at(-1).split('-').reverse().join('/'):'—'}</small></div><div class="gg-city-buttons"><button data-gg-city="" class="${!S.city?'on':''}">Todas</button>${cities.map(c=>`<button data-gg-city="${qqEscape(c)}" class="${S.city===c?'on':''}">${qqEscape(c)}</button>`).join('')}</div><label class="unified-unit-local">Unidade de negócio <select id="ggUnit" aria-label="Unidade de negócio da visão geral"><option value="">Todas</option>${ctx.units.map(u=>`<option value="${qqEscape(u)}" ${qqGeneralUnit===u?'selected':''}>${qqEscape(u)}</option>`).join('')}</select></label><button id="ggMethod">Critérios / fontes</button></div>
+ const cities=qualityCityOptions(ctx.data.map(recCity)),cityKey=qualityCityKey(S.city);
+ root.innerHTML=`<div class="gg-toolbar"><div class="gg-heading"><b>QUEBRA QUALIFICADA — VISÃO GERAL</b><small>${periods||'Sem dados'} · ${ctx.current.length.toLocaleString('pt-BR')} O.S. · ${ctx.monthlyMode?'Análise mensal':'Evolução dos últimos 10 dias'} · dados até ${ctx.current.length?ctx.current.map(r=>r.d).sort().at(-1).split('-').reverse().join('/'):'—'}</small></div><div class="gg-city-buttons"><button data-gg-city="" class="${!cityKey?'on':''}">Todas</button>${cities.map(c=>`<button data-gg-city="${qqEscape(c)}" class="${cityKey===qualityCityKey(c)?'on':''}">${qqEscape(c)}</button>`).join('')}</div><label class="unified-unit-local">Unidade de negócio <select id="ggUnit" aria-label="Unidade de negócio da visão geral"><option value="">Todas</option>${ctx.units.map(u=>`<option value="${qqEscape(u)}" ${qqGeneralUnit===u?'selected':''}>${qqEscape(u)}</option>`).join('')}</select></label><button id="ggMethod">Critérios / fontes</button></div>
  <section class="gg-card gg-chart"><h3>QUEBRA DE AGENDA · ${qqEscape(periods||'Sem dados')} <span>${fronts.map(f=>`<i style="background:${QQ_FRONT_COLOR[f]}"></i>${f}`).join(' ')}</span></h3><div class="gg-chart-inner">${ctx.current.length?qqGeneralBars(ctx):'<div class="empty">Sem O.S. de ND, PME, MIG ou ME para a unidade e os filtros selecionados.</div>'}</div></section>
  <div class="gg-tables gg-summary-side-by-side" style="--gg-summary-height:${Math.min(300,23+Math.max(ctx.dailyUnits.length,ctx.displayUnits.length)*106)}px"><section class="gg-card gg-summary-daily"><h3>QUALIFICADAS | ÚLTIMOS 10 DIAS COM DADOS <small>${ctx.days.length?ctx.days[0].split('-').reverse().join('/')+' a '+ctx.days.at(-1).split('-').reverse().join('/'):'Sem dados'}</small></h3><div class="gg-table-scroll"><table><thead><tr><th>Unidade / frente</th>${ctx.days.map(d=>`<th>${d.slice(8)}/${d.slice(5,7)}</th>`).join('')}</tr></thead><tbody>${daily||'<tr><td>Sem dados</td></tr>'}</tbody></table></div></section><section class="gg-card gg-summary-monthly">${monthlyMarkup}</section></div>
  ${detail}
@@ -1553,11 +1555,11 @@ window.setUnifiedUnits=function(values){
   }
  }
  function unlock(){for(const [el,old]of locks){if(old===null)el.removeAttribute('inert');else el.setAttribute('inert',old);}locks.clear();}
- function closeDetails(){const modal=$('catModal');modal?.classList.remove('on');modal?.setAttribute('aria-hidden','true');document.body.style.overflow='';qqEvolutionPickerOpen=false;}
+ function closeDetails(){closeCategoryModal();qqEvolutionPickerOpen=false;}
  window.technetSlides={
   ready:()=>!!window.qqDataReady,
   list(){
-   const rows=periodRows(),cities=[...new Set(rows.map(r=>presentationCityLabel(recCity(r))).filter(Boolean))].sort((a,b)=>a.localeCompare(b,'pt-BR'));
+   const rows=periodRows(),cities=qualityCityOptions(rows.map(recCity));
    return cities.flatMap(city=>fronts.map(([front,label])=>({panel:'qq',city,front,label,duration:30000}))).concat(rows.length?[{panel:'general',city:'',label:'Todas as cidades',duration:90000}]:[]);
   },
   begin(){
@@ -1568,8 +1570,9 @@ window.setUnifiedUnits=function(values){
   },
   show(slide){
    if(!active||!['qq','general'].includes(slide.panel))return false;
-   if(slide.panel==='qq'&&(!slide.city||!fronts.some(([f])=>f===slide.front)||!periodRows().some(r=>presentationCityLabel(recCity(r))===slide.city)))return false;
-   S.city=slide.panel==='general'?'':slide.city;S.f=slide.front||'ND';S.view='front';S.general=slide.panel==='general';S.login=null;S.loginSearch='';S.supervisorMode=false;S.supervisors.clear();qqGeneralUnit='';
+   const cityKey=qualityCityKey(slide.city);
+   if(slide.panel==='qq'&&(!cityKey||!fronts.some(([f])=>f===slide.front)||!periodRows().some(r=>qqCityPass(r,cityKey))))return false;
+   S.city=slide.panel==='general'?'':presentationCityLabel(slide.city);S.f=slide.front||'ND';S.view='front';S.general=slide.panel==='general';S.login=null;S.loginSearch='';S.supervisorMode=false;S.supervisors.clear();qqGeneralUnit='';
    document.body.classList.toggle('qq-general',S.general);closeDetails();draw();
    requestAnimationFrame(()=>{document.scrollingElement?.scrollTo?.(0,0);for(const el of document.querySelectorAll('.detail-scroll,.gg-chart-inner,.gg-table-scroll')){el.scrollTop=0;el.scrollLeft=0;}});
    return true;
@@ -1598,17 +1601,18 @@ window.setUnifiedUnits=function(values){
   };
   window.getUnifiedSupervisors = () => {
     const units=getMulti('fUn'),clusters=getMulti('fCl'),months=getMulti('fMes');
-    const rows=RECS.filter(row=>qqDatePass(row)&&units.includes(row.un)&&clusters.includes(row.cl)&&months.includes(row.d.slice(0,7))&&(!S.city||presentationCityLabel(recCity(row))===S.city));
+    const cityKey=qualityCityKey(S.city);
+    const rows=RECS.filter(row=>qqDatePass(row)&&units.includes(row.un)&&clusters.includes(row.cl)&&months.includes(row.d.slice(0,7))&&qqCityPass(row,cityKey));
     return {supervisors:[...svCounts(rows,'lt')].map(([name,logins])=>({name,count:logins.size})),selected:[...S.supervisors]};
   };
   window.setUnifiedSupervisors = values => {
     S.supervisors.clear();values.forEach(value=>S.supervisors.add(value));S.login=null;S.loginSearch='';draw();
   };
   const qqDrawBeforeUnifiedSupervisor=draw;
-  draw=function(){qqDrawBeforeUnifiedSupervisor();window.parent.refreshUnifiedMonth?.();};
+  draw=function(){if(qqLoginRanking.isOpen())closeCategoryModal();qqDrawBeforeUnifiedSupervisor();window.parent.refreshUnifiedMonth?.();};
   window.redraw = () => draw();
   window.isModalOpen = () => $('catModal').classList.contains('on');
-  window.closeModal = () => {$('catModal').classList.remove('on');$('catModal').setAttribute('aria-hidden','true');document.body.style.overflow='';};
+  window.closeModal = closeCategoryModal;
   window.getProjectState = () => ({rows:RECS,context:qqGeneralContext()});
   window.openDataAudit = tcCount => {
     $('catModalTitle').textContent='Conferência dos dados';
