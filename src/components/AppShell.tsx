@@ -137,15 +137,15 @@ export function AppShell({
       <aside
         style={presentation ? { display: "none" } : undefined}
         className={cn(
-          "fixed inset-y-0 left-0 z-50 flex w-[270px] flex-col overflow-y-auto bg-sidebar px-4 py-6 text-sidebar-foreground transition-[width,padding,transform] duration-200 lg:sticky lg:top-0 lg:h-screen lg:translate-x-0",
+          "fixed inset-y-0 left-0 z-50 flex w-[270px] flex-col bg-sidebar pt-6 text-sidebar-foreground transition-[width,transform] duration-200 lg:sticky lg:top-0 lg:h-screen lg:translate-x-0",
           open ? "translate-x-0" : "-translate-x-full",
-          collapsed && "lg:w-[88px] lg:px-3",
+          collapsed && "lg:w-[88px]",
         )}
       >
         <div
           className={cn(
-            "flex items-center gap-3 px-2 pb-6",
-            collapsed && "lg:flex-col lg:gap-2 lg:px-0 lg:pb-4",
+            "flex shrink-0 items-center gap-3 px-6 pb-6",
+            collapsed && "lg:flex-col lg:gap-2 lg:px-3 lg:pb-4",
           )}
         >
           <BrandMark className="size-10" />
@@ -181,65 +181,72 @@ export function AppShell({
           </button>
         </div>
 
-        <p
+        <div
           className={cn(
-            "px-2 pb-2 text-[10px] font-extrabold uppercase tracking-[0.14em] text-sidebar-foreground/40",
-            collapsed && "lg:hidden",
+            "flex min-h-0 flex-1 flex-col overflow-y-auto overscroll-y-contain px-4 pb-6",
+            collapsed && "lg:px-3",
           )}
         >
-          {isAdmin ? "Administração" : isController ? "Controle" : "Meu setor"}
-        </p>
-
-        <nav className="grid gap-1">
-          {nav.map((item) => {
-            const active = pathname === item.to || pathname.startsWith(item.to + "/");
-            const Icon = item.icon;
-            return (
-              <Link
-                key={item.to}
-                to={item.to}
-                title={collapsed ? `${item.label} — ${item.hint}` : undefined}
-                onClick={() => setOpen(false)}
-                className={cn(
-                  "grid grid-cols-[36px_1fr] items-center gap-2.5 rounded-xl p-2.5 text-left transition-colors",
-                  collapsed && "lg:grid-cols-[36px] lg:justify-center lg:gap-0",
-                  active
-                    ? "bg-sidebar-accent text-sidebar-foreground shadow-[inset_3px_0_0_var(--area)]"
-                    : "text-sidebar-foreground/70 hover:bg-sidebar-accent/60 hover:text-sidebar-foreground",
-                )}
-              >
-                <span className="area-chip grid size-9 place-items-center rounded-lg">
-                  <Icon className="size-4" />
-                </span>
-                <span className={cn("min-w-0", collapsed && "lg:hidden")}>
-                  <b className="block truncate text-xs">{item.label}</b>
-                  <small className="mt-0.5 block truncate text-[9px] text-sidebar-foreground/45">
-                    {item.hint}
-                  </small>
-                </span>
-              </Link>
-            );
-          })}
-        </nav>
-
-        {typeof progress === "number" && (
-          <div
+          <p
             className={cn(
-              "mt-auto rounded-xl border border-sidebar-border bg-sidebar-accent/40 p-4",
+              "px-2 pb-2 text-[10px] font-extrabold uppercase tracking-[0.14em] text-sidebar-foreground/40",
               collapsed && "lg:hidden",
             )}
           >
-            <span className="text-[10px] text-sidebar-foreground/60">Progresso</span>
-            <strong className="mt-1 block text-2xl">{progress}%</strong>
-            <div className="my-2 h-1.5 overflow-hidden rounded-full bg-sidebar-border">
-              <i
-                className="block h-full rounded-full bg-area transition-all"
-                style={{ width: `${progress}%` }}
-              />
+            {isAdmin ? "Administração" : isController ? "Controle" : "Meu setor"}
+          </p>
+
+          <nav className="grid gap-1">
+            {nav.map((item) => {
+              const active = pathname === item.to || pathname.startsWith(item.to + "/");
+              const Icon = item.icon;
+              return (
+                <Link
+                  key={item.to}
+                  to={item.to}
+                  title={collapsed ? `${item.label} — ${item.hint}` : undefined}
+                  onClick={() => setOpen(false)}
+                  className={cn(
+                    "grid grid-cols-[36px_1fr] items-center gap-2.5 rounded-xl p-2.5 text-left transition-colors",
+                    collapsed && "lg:grid-cols-[36px] lg:justify-center lg:gap-0",
+                    active
+                      ? "bg-sidebar-accent text-sidebar-foreground shadow-[inset_3px_0_0_var(--area)]"
+                      : "text-sidebar-foreground/70 hover:bg-sidebar-accent/60 hover:text-sidebar-foreground",
+                  )}
+                >
+                  <span className="area-chip grid size-9 place-items-center rounded-lg">
+                    <Icon className="size-4" />
+                  </span>
+                  <span className={cn("min-w-0", collapsed && "lg:hidden")}>
+                    <b className="block truncate text-xs">{item.label}</b>
+                    <small className="mt-0.5 block truncate text-[9px] text-sidebar-foreground/45">
+                      {item.hint}
+                    </small>
+                  </span>
+                </Link>
+              );
+            })}
+          </nav>
+
+          {typeof progress === "number" && (
+            <div
+              className={cn(
+                "mt-auto rounded-xl border border-sidebar-border bg-sidebar-accent/40 p-4",
+                collapsed && "lg:hidden",
+              )}
+            >
+              <span className="text-[10px] text-sidebar-foreground/60">Progresso</span>
+              <strong className="mt-1 block text-2xl">{progress}%</strong>
+              <div className="my-2 h-1.5 overflow-hidden rounded-full bg-sidebar-border">
+                <i
+                  className="block h-full rounded-full bg-area transition-all"
+                  style={{ width: `${progress}%` }}
+                />
+              </div>
+              <small className="text-[9px] text-sidebar-foreground/50">{progressLabel}</small>
             </div>
-            <small className="text-[9px] text-sidebar-foreground/50">{progressLabel}</small>
-          </div>
-        )}
+          )}
+        </div>
       </aside>
 
       {open && !presentation && (
