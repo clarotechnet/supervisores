@@ -4,6 +4,7 @@ import {
   BarChart3,
   CalendarDays,
   CalendarCheck,
+  ClipboardCheck,
   ClipboardList,
   Database,
   ListPlus,
@@ -33,6 +34,13 @@ interface NavItem {
   icon: typeof CalendarCheck;
 }
 
+const VISTORIA_NAV: NavItem = {
+  to: "/vistoria-supervisores",
+  label: "Vistoria Supervisores",
+  hint: "Ocorrências por técnico e motivo",
+  icon: ClipboardCheck,
+};
+
 const SUPERVISOR_NAV: NavItem[] = [
   { to: "/painel", label: "Minha rotina", hint: "Checklist do dia", icon: CalendarCheck },
   { to: "/tarefas", label: "Minhas tarefas", hint: "Criar tarefa avulsa", icon: ListPlus },
@@ -46,6 +54,7 @@ const SUPERVISOR_NAV: NavItem[] = [
   },
   { to: "/mensagens", label: "Mensagens", hint: "Conversa com a gestão", icon: MessageCircle },
   { to: "/visita-tecnica", label: "Visita técnica", hint: "Técnico certificado", icon: Wrench },
+  VISTORIA_NAV,
   { to: "/historico", label: "Histórico", hint: "Dias anteriores", icon: ClipboardList },
   { to: "/perfil", label: "Meu perfil", hint: "Senha e preferências", icon: UserCog },
 ];
@@ -65,6 +74,7 @@ const ADMIN_NAV: NavItem[] = [
   },
   { to: "/tarefas", label: "Delegar tarefas", hint: "Para gestor ou supervisor", icon: ListPlus },
   { to: "/visita-tecnica", label: "Visita técnica", hint: "Técnico certificado", icon: Wrench },
+  VISTORIA_NAV,
   { to: "/painel", label: "Minha rotina", hint: "Checklist do dia", icon: CalendarCheck },
   { to: "/historico", label: "Histórico", hint: "Dias anteriores", icon: ClipboardList },
   { to: "/perfil", label: "Meu perfil", hint: "Senha e preferências", icon: UserCog },

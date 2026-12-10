@@ -1,4 +1,5 @@
 // Exact business functions from reviewed reference 4ba57ce2a356a8acedc270648099194f68cdc22fef6610d5a61d9853db8d4545.
+import { addSlaBreakdownFields } from './sla-breakdown-fields.js';
 let importStats={};const metricMode='attendance';const uniqueParts=v=>[...new Set(norm(v).split(',').map(norm).filter(Boolean))];const isConsolidated=r=>r.sourceFormat==='consolidated';
 function norm(s){ return String(s ?? '').trim(); }
 function fold(s){ return norm(s).normalize('NFD').replace(/[̀-ͯ]/g,'').toUpperCase(); }
@@ -112,7 +113,7 @@ function standardizeDetailedImported(raw,{legacy=false}={}){
       if(seen.get(row.recordKey)!==serial) throw new Error(`OS ${row.os}: registros conflitantes na mesma data e cidade. Confira o analítico.`);
       stats.duplicates++;continue;
     }
-    seen.set(row.recordKey,serial);prepared.push(row);
+    seen.set(row.recordKey,serial);addSlaBreakdownFields(row,r);prepared.push(row);
   }
   if(!prepared.length)throw new Error('O arquivo não contém registros válidos de Sla Garantia nem de Sla Garantia Total.');
   importStats=stats;
@@ -182,7 +183,7 @@ function standardizeImported(raw,options={}){
   const serial=JSON.stringify(row),attendanceKey=JSON.stringify([indicator,contract,reportDate,city]);
   if(seen.has(row.recordKey)){if(seen.get(row.recordKey)!==serial)throw new Error(`OS ${os}: registros conflitantes no mesmo dia e cidade.`);stats.duplicates++;continue;}
   if(attendanceSeen.has(attendanceKey))throw new Error(`Contrato ${contract} em ${reportDate}, ${city}: mais de uma linha consolidada para o mesmo atendimento. O arquivo precisa informar uma única quantidade consolidada de tarefas e logs.`);
-  seen.set(row.recordKey,serial);attendanceSeen.set(attendanceKey,true);rows.push(row);
+  seen.set(row.recordKey,serial);attendanceSeen.set(attendanceKey,true);addSlaBreakdownFields(row,source);rows.push(row);
  }
  if(!rows.length)throw new Error('Nenhum atendimento válido no arquivo.');
  importStats=stats;return rows;

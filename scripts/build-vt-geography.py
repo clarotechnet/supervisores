@@ -21,6 +21,19 @@ SCOPE = {
     }),
 }
 
+# Additional municipalities used by Vistoria Supervisores, not by the VT reports.
+VISTORIA_SCOPE = {
+    "mossoro": ("RN", {"2408003"}, {"Mossoró"}),
+    "recife": ("PE", {"2611606"}, {"Recife"}),
+}
+VISTORIA_DISTRICTS = {
+    "2304400": "fortaleza",
+    "2408102": "natal",
+    "2403251": "natal",
+    "2408003": "mossoro",
+    "2611606": "recife",
+}
+
 
 def reader(archive):
     with zipfile.ZipFile(archive) as data:
@@ -60,19 +73,24 @@ def outline(geometry, tolerance=0.0006):
     ]
 
 
-def build(folder):
+def build(folder, scope, include_land):
     neighborhoods = {}
-    refs = set().union(*(ids for _, ids, _ in SCOPE.values()))
+    refs = set().union(*(ids for _, ids, _ in scope.values()))
+    district_refs = {} if include_land else VISTORIA_DISTRICTS
+    districts = {region: [] for region in district_refs.values()}
     with reader(folder / "BR_bairros_CD2022.zip") as data:
         # Avoid reading geometries for all Brazilian neighborhoods.
         for record in data.iterRecords():
             city = str(record["CD_MUN"])
-            if city in refs:
+            if city in refs or city in district_refs:
                 geometry = shape(data.shape(record.oid).__geo_interface__)
+            if city in refs:
                 neighborhoods.setdefault(city, []).append([record["NM_BAIRRO"], *middle(geometry)])
+            if city in district_refs:
+                districts[district_refs[city]].extend(outline(geometry, 0.0003))
 
     result = {}
-    for region, (state, ids, cities) in SCOPE.items():
+    for region, (state, ids, cities) in scope.items():
         maps = []
         with reader(folder / f"{state}_Municipios_2024.zip") as data:
             for record in data.iterRecords():
@@ -92,12 +110,18 @@ def build(folder):
             area["main"] and not area["neighborhoods"] for area in maps
         ):
             raise ValueError(f"Missing data from IBGE for {region}")
-        with reader(folder / f"{state}_UF_2024.zip") as data:
-            land = outline(shape(data.shape(0).__geo_interface__), 0.0014)
+        land = []
+        if include_land:
+            with reader(folder / f"{state}_UF_2024.zip") as data:
+                land = outline(shape(data.shape(0).__geo_interface__), 0.0014)
         result[region] = {
             "land": land,
             "cities": sorted(maps, key=lambda area: (not area["main"], area["name"])),
         }
+    for region, rings in districts.items():
+        if not rings:
+            raise ValueError(f"Missing neighborhood outlines from IBGE for {region}")
+        result.setdefault(region, {"land": [], "cities": []})["districts"] = rings
     return result
 
 
@@ -105,12 +129,17 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("archives", type=Path)
     parser.add_argument("output", type=Path)
+    parser.add_argument("--vistoria-complemento", action="store_true")
     args = parser.parse_args()
     # One line per municipality keeps diffs manageable without padding every vertex.
     records = []
-    for region, area in build(args.archives).items():
+    scope = VISTORIA_SCOPE if args.vistoria_complemento else SCOPE
+    for region, area in build(args.archives, scope, not args.vistoria_complemento).items():
         rows = ",\n".join("      " + json.dumps(city, ensure_ascii=False, separators=(",", ":"))
                           for city in area["cities"])
         land = json.dumps(area["land"], separators=(",", ":"))
-        records.append(f'  "{region}": {{\n    "land": {land},\n    "cities": [\n{rows}\n    ]\n  }}')
+        districts = ""
+        if "districts" in area:
+            districts = ',\n    "districts": ' + json.dumps(area["districts"], separators=(",", ":"))
+        records.append(f'  "{region}": {{\n    "land": {land},\n    "cities": [\n{rows}\n    ]{districts}\n  }}')
     args.output.write_text("{\n" + ",\n".join(records) + "\n}\n", encoding="utf-8")

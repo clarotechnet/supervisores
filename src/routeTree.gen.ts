@@ -23,6 +23,7 @@ import { Route as AppPerfilRouteImport } from './routes/_app.perfil'
 import { Route as AppQualidadeRouteImport } from './routes/_app.qualidade'
 import { Route as AppTarefasRouteImport } from './routes/_app.tarefas'
 import { Route as AppVisitaTecnicaRouteImport } from './routes/_app.visita-tecnica'
+import { Route as AppVistoriaSupervisoresRouteImport } from './routes/_app.vistoria-supervisores'
 import { Route as AppAdminIndexRouteImport } from './routes/_app.admin.index'
 import { Route as AppAdminAtividadesRouteImport } from './routes/_app.admin.atividades'
 import { Route as AppAdminQuarkRouteImport } from './routes/_app.admin.quark'
@@ -99,6 +100,11 @@ const AppVisitaTecnicaRoute = AppVisitaTecnicaRouteImport.update({
   path: '/visita-tecnica',
   getParentRoute: () => AppRoute,
 } as any)
+const AppVistoriaSupervisoresRoute = AppVistoriaSupervisoresRouteImport.update({
+  id: '/vistoria-supervisores',
+  path: '/vistoria-supervisores',
+  getParentRoute: () => AppRoute,
+} as any)
 const AppAdminIndexRoute = AppAdminIndexRouteImport.update({
   id: '/admin/',
   path: '/admin/',
@@ -145,6 +151,7 @@ export interface FileRoutesByFullPath {
   '/qualidade': typeof AppQualidadeRoute
   '/tarefas': typeof AppTarefasRoute
   '/visita-tecnica': typeof AppVisitaTecnicaRoute
+  '/vistoria-supervisores': typeof AppVistoriaSupervisoresRoute
   '/admin/atividades': typeof AppAdminAtividadesRoute
   '/admin/quark': typeof AppAdminQuarkRoute
   '/admin/relatorios': typeof AppAdminRelatoriosRoute
@@ -166,6 +173,7 @@ export interface FileRoutesByTo {
   '/qualidade': typeof AppQualidadeRoute
   '/tarefas': typeof AppTarefasRoute
   '/visita-tecnica': typeof AppVisitaTecnicaRoute
+  '/vistoria-supervisores': typeof AppVistoriaSupervisoresRoute
   '/admin/atividades': typeof AppAdminAtividadesRoute
   '/admin/quark': typeof AppAdminQuarkRoute
   '/admin/relatorios': typeof AppAdminRelatoriosRoute
@@ -189,6 +197,7 @@ export interface FileRoutesById {
   '/_app/qualidade': typeof AppQualidadeRoute
   '/_app/tarefas': typeof AppTarefasRoute
   '/_app/visita-tecnica': typeof AppVisitaTecnicaRoute
+  '/_app/vistoria-supervisores': typeof AppVistoriaSupervisoresRoute
   '/_app/admin/atividades': typeof AppAdminAtividadesRoute
   '/_app/admin/quark': typeof AppAdminQuarkRoute
   '/_app/admin/relatorios': typeof AppAdminRelatoriosRoute
@@ -212,6 +221,7 @@ export interface FileRouteTypes {
     | '/qualidade'
     | '/tarefas'
     | '/visita-tecnica'
+    | '/vistoria-supervisores'
     | '/admin/atividades'
     | '/admin/quark'
     | '/admin/relatorios'
@@ -233,6 +243,7 @@ export interface FileRouteTypes {
     | '/qualidade'
     | '/tarefas'
     | '/visita-tecnica'
+    | '/vistoria-supervisores'
     | '/admin/atividades'
     | '/admin/quark'
     | '/admin/relatorios'
@@ -255,6 +266,7 @@ export interface FileRouteTypes {
     | '/_app/qualidade'
     | '/_app/tarefas'
     | '/_app/visita-tecnica'
+    | '/_app/vistoria-supervisores'
     | '/_app/admin/atividades'
     | '/_app/admin/quark'
     | '/_app/admin/relatorios'
@@ -372,6 +384,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof AppVisitaTecnicaRouteImport
       parentRoute: typeof AppRoute
     }
+    '/_app/vistoria-supervisores': {
+      id: '/_app/vistoria-supervisores'
+      path: '/vistoria-supervisores'
+      fullPath: '/vistoria-supervisores'
+      preLoaderRoute: typeof AppVistoriaSupervisoresRouteImport
+      parentRoute: typeof AppRoute
+    }
     '/_app/admin/': {
       id: '/_app/admin/'
       path: '/admin'
@@ -426,6 +445,7 @@ interface AppRouteChildren {
   AppQualidadeRoute: typeof AppQualidadeRoute
   AppTarefasRoute: typeof AppTarefasRoute
   AppVisitaTecnicaRoute: typeof AppVisitaTecnicaRoute
+  AppVistoriaSupervisoresRoute: typeof AppVistoriaSupervisoresRoute
   AppAdminAtividadesRoute: typeof AppAdminAtividadesRoute
   AppAdminQuarkRoute: typeof AppAdminQuarkRoute
   AppAdminRelatoriosRoute: typeof AppAdminRelatoriosRoute
@@ -443,6 +463,7 @@ const AppRouteChildren: AppRouteChildren = {
   AppQualidadeRoute: AppQualidadeRoute,
   AppTarefasRoute: AppTarefasRoute,
   AppVisitaTecnicaRoute: AppVisitaTecnicaRoute,
+  AppVistoriaSupervisoresRoute: AppVistoriaSupervisoresRoute,
   AppAdminAtividadesRoute: AppAdminAtividadesRoute,
   AppAdminQuarkRoute: AppAdminQuarkRoute,
   AppAdminRelatoriosRoute: AppAdminRelatoriosRoute,

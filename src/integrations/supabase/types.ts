@@ -20,6 +20,21 @@ type QualityTable<Row, Insert = Row, Update = Partial<Insert>> = {
   Relationships: [];
 };
 
+type VistoriaDatabaseRow = {
+  city: string;
+  work_day: string;
+  contract: string;
+  installer: string;
+  service: string;
+  close_code: number;
+  close_reason: string;
+  neighborhood: string;
+  observation: string;
+  supervisor: string;
+  supervisor_manual: string | null;
+  updated_at: string;
+};
+
 export type Database = {
   // Allows to automatically instantiate createClient with right options
   // instead of createClient<Database, { PostgrestVersion: 'XX' }>(URL, KEY)
@@ -28,6 +43,12 @@ export type Database = {
   };
   public: {
     Tables: {
+      vistoria_supervisores: QualityTable<
+        VistoriaDatabaseRow,
+        Omit<VistoriaDatabaseRow, "updated_at" | "supervisor_manual"> & {
+          supervisor_manual?: string | null;
+        }
+      >;
       sla_warranty_imports: QualityTable<
         Omit<QualityImportRow, "kind">,
         Omit<QualityImportRow, "kind" | "id" | "created_at" | "published_at"> & {
@@ -607,6 +628,16 @@ export type Database = {
         Update: Partial<Database["public"]["Tables"]["quark_punches"]["Insert"]>;
         Relationships: [];
       };
+      quark_toa_windows: QualityTable<{
+        work_date: string;
+        bucket: string;
+        resource_key: string;
+        technician_name: string;
+        login: string | null;
+        first_minute: number | null;
+        last_minute: number | null;
+        updated_at: string;
+      }>;
       quark_sync_runs: {
         Row: {
           completed_at: string | null;
@@ -1068,6 +1099,29 @@ export type Database = {
       [_ in never]: never;
     };
     Functions: {
+      import_quark_toa_windows: {
+        Args: { p_bucket: string; p_rows: Json };
+        Returns: number;
+      };
+      get_quark_deviation_punch_windows: {
+        Args: { p_days: Json };
+        Returns: {
+          unit_id: number;
+          collaborator_id: string;
+          work_date: string;
+          first_minute: number;
+          last_minute: number;
+          distinct_marks: number;
+        }[];
+      };
+      import_vistoria_supervisores: {
+        Args: { p_city: string; p_rows: Json };
+        Returns: number;
+      };
+      set_vistoria_supervisor: {
+        Args: { p_supervisor: string | null; p_rows: Json };
+        Returns: number;
+      };
       publish_sla_warranty_import: { Args: { p_import_id: string }; Returns: undefined };
       save_quality_directory: { Args: { p_entries: Json }; Returns: undefined };
       publish_quality_import: { Args: { p_import_id: string }; Returns: undefined };
