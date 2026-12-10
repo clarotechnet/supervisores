@@ -57,6 +57,14 @@ describe("município do atendimento no Técnico Certificado de QQ", () => {
     expect(qualityTCRecordCity("Z1", "GOIANIA", index, true)).toBe("Recife");
     expect(qualityCity("Z1", "GOIANIA", index)).toBe("Recife");
   });
+  it("mantém Goiana (PE) separada de Recife no TC de QQ, mesmo com técnico cadastrado em Recife", () => {
+    const cityTC = qualityTCRecordCity("Z1", "Goiana", index);
+    expect(cityTC).toBe("Goiana");
+    expect(referenceCityMembers("Recife", ["RECIFE", cityTC, "Goiânia"])).toEqual(["RECIFE"]);
+    expect(referenceCityMembers("Goiana", ["Recife", "GOIANA", "Goiânia"])).toEqual(["GOIANA"]);
+    expect(qualityCity("Z1", "Goiana", index)).toBe("Recife");
+    expect(qualityCity("SEM-CADASTRO", "Goiana", index)).toBe("Goiana");
+  });
   it("gera slides separados e permite selecionar as variantes do município sem misturar Recife", () => {
     const snapshot = {
       mode: "tc" as const,

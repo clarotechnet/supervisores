@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { referenceCityMembers } from "../src/components/quality/reference-city-members";
+import { referenceCityShortcuts } from "../src/components/quality/reference-main-cities";
 import { qualityCityKey, qualityCityOptions } from "../src/lib/quality-city";
 
 describe("identidade das cidades no painel de qualidade", () => {
@@ -53,5 +54,31 @@ describe("identidade das cidades no painel de qualidade", () => {
     ]);
     expect(referenceCityMembers("", ["Natal", "Parnamirim"])).toEqual([]);
     expect(referenceCityMembers("Natal", ["Recife"])).toEqual([]);
+  });
+  it("oculta só os atalhos de cidades fora das quatro principais", () => {
+    const all = qualityCityOptions([
+      "FORTALEZA",
+      "fortaleza",
+      " NATAL ",
+      "Parnamirim",
+      "MOSSORO",
+      "RECIFE",
+      "Goiana",
+      "Paulista",
+    ]);
+    expect(referenceCityShortcuts(all, true)).toEqual([
+      "Fortaleza",
+      "Mossoró",
+      "Natal / Parnamirim",
+      "Recife",
+    ]);
+    expect(referenceCityShortcuts(all, false)).toEqual([
+      "Fortaleza",
+      "Goiana",
+      "Mossoró",
+      "Natal / Parnamirim",
+      "Paulista",
+      "Recife",
+    ]);
   });
 });

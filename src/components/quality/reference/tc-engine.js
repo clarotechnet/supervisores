@@ -1,8 +1,10 @@
 // Reviewed reference e2a41044c855276006e3d977a81bbd10ca220f96a720b7dfedf1f6888fde7dd2; generated visual engine. No personal seed data.
 import { referenceCertificationRule, referenceProductivityTarget } from "../reference-certification-rule";
 import { referenceCityMembers } from "../reference-city-members";
-import { qualityCityKey, qualityCityLabel as presentationCityLabel, qualityCityOptions } from "../../../lib/quality-city";
+import { isQualityMainCity, qualityCityKey, qualityCityLabel as presentationCityLabel, qualityCityOptions } from "../../../lib/quality-city";
+import { createReferenceMainCitiesButton, referenceCityShortcuts } from "../reference-main-cities";
 import { referenceTCMonth } from "../reference-tc-month";
+import { referenceTCFilterMenus } from "../reference-tc-filter-menus";
 import { referenceMonthSelection } from "../reference-month-selection";
 import { referenceTCClosing, referenceTCRecordMonth, referenceTCPeriodDescription } from "../reference-tc-period";
 export function mountTC(environment) {
@@ -109,7 +111,24 @@ async function tcUnzipCsv(buffer){
 }
     async function decodeFile(file) { let buf = await file.arrayBuffer(); if(new Uint8Array(buf)[0]===0x50&&new Uint8Array(buf)[1]===0x4b)buf=await tcUnzipCsv(buf); let s = new TextDecoder('utf-8').decode(buf); if ((s.match(/\uFFFD/g) || []).length > 10) s = new TextDecoder('windows-1252').decode(buf); return s } async function embeddedText() { if (!('DecompressionStream' in window)) throw new Error('Navegador sem descompactação automática; selecione o CSV manualmente.'); const bin = atob(EMBEDDED_CSV_GZIP), bytes = new Uint8Array(bin.length); for (let i = 0; i < bin.length; i++)bytes[i] = bin.charCodeAt(i); const st = new Blob([bytes]).stream().pipeThrough(new DecompressionStream('gzip')); return await new Response(st).text() }
     function uniq(a) { return [...new Set(a.filter(v => v !== '' && v != null))].sort((a, b) => String(a).localeCompare(String(b), 'pt-BR', { numeric: true })) } function fillSelect(el, vals, label = 'Todos', sel = '') { const cur = sel || el.value; el.innerHTML = '<option value="">' + label + '</option>' + vals.map(v => '<option value="' + esc(v) + '">' + esc(v) + '</option>').join(''); if (vals.includes(cur)) el.value = cur }
-    function setupMulti(id, vals, set) { const root = $(id), menu = root.querySelector('.multi-menu'), btn = root.querySelector('.multi-btn'), valid = new Set(vals);[...set].forEach(v => { if (!valid.has(v)) set.delete(v) }); menu.innerHTML = '<label><input type="checkbox" data-all ' + (set.size === 0 ? 'checked' : '') + '> <b>Todos</b></label>' + vals.map(v => '<label><input type="checkbox" value="' + esc(v) + '" ' + (set.has(v) ? 'checked' : '') + '> ' + esc(v) + '</label>').join(''); const lab = () => btn.textContent = set.size === 0 ? 'Todos' : set.size === 1 ? [...set][0] : set.size + ' selecionados'; lab(); menu.onchange = e => { const t = e.target; if (t.matches('[data-all]')) { set.clear(); menu.querySelectorAll('input:not([data-all])').forEach(x => x.checked = false); t.checked = true } else { t.checked ? set.add(t.value) : set.delete(t.value); menu.querySelector('[data-all]').checked = set.size === 0 } lab(); render() }; btn.onclick = e => { e.stopPropagation(); $$('.multi').filter(x => x !== root).forEach(x => x.classList.remove('open')); root.classList.toggle('open') } }
+    function setupMulti(id, vals, set) {
+      const root = $(id), menu = root.querySelector('.multi-menu'), btn = root.querySelector('.multi-btn');
+      const valid = new Set(vals);
+      for(const value of set)if(!valid.has(value))set.delete(value);
+      menu.innerHTML = '<label><input type="checkbox" data-all ' + (set.size === 0 ? 'checked' : '') + '> <b>Todos</b></label>' + vals.map(v => '<label><input type="checkbox" value="' + esc(v) + '" ' + (set.has(v) ? 'checked' : '') + '> ' + esc(v) + '</label>').join('');
+      const lab = () => btn.textContent = set.size === 0 ? 'Todos' : set.size === 1 ? [...set][0] : set.size + ' selecionados';
+      lab();
+      menu.onchange = e => {
+        const t = e.target;
+        if(t.matches('[data-all]')){
+          set.clear();menu.querySelectorAll('input:not([data-all])').forEach(x=>x.checked=false);t.checked=true;
+        }else{
+          t.checked?set.add(t.value):set.delete(t.value);
+          menu.querySelector('[data-all]').checked=set.size===0;
+        }
+        lab();render();
+      };
+    }
     const tcPeriodMonths=new WeakMap();
     function monthKey(r){if(tcPeriodMonths.has(r))return tcPeriodMonths.get(r);const month=referenceTCRecordMonth(r,environment.technicalVisit);tcPeriodMonths.set(r,month);return month;}
     function monthLabel(key){const [year,month]=key.split('-');return ['Janeiro','Fevereiro','Março','Abril','Maio','Junho','Julho','Agosto','Setembro','Outubro','Novembro','Dezembro'][Number(month)-1]+' / '+year}
@@ -214,7 +233,7 @@ function aggregate(rows){
     function setHeaderCompact(compact) { header.classList.toggle('compact', compact); headerToggle.textContent = compact ? 'Mostrar opções' : 'Ocultar opções'; headerToggle.setAttribute('aria-expanded', compact ? 'false' : 'true'); try { localStorage.setItem('tc_header_compact', compact ? '1' : '0') } catch (e) { } }
     headerToggle.onclick = () => setHeaderCompact(!header.classList.contains('compact'));
     try { if (localStorage.getItem('tc_header_compact') === '1') setHeaderCompact(true) } catch (e) { }
-    $('#btnRules').onclick = rules; $('#btnExport').onclick = exportResult; $('#btnUnmapped').onclick = exportUnmapped; $('#btnReset').onclick = resetFilters; $('#btnPreset').onclick = preset; $('#btnCad').onclick = () => $('#cadInput').click(); $('#cadInput').onchange = e => { if (e.target.files[0]) importCadastro(e.target.files[0]); e.target.value = '' }; $('#btnClear').onclick = () => { if (!confirm('Limpar toda a base carregada deste HTML?')) return; state.rows = []; state.keys.clear(); state.files = []; state.ready = true; state.multi.city.clear(); state.multi.group.clear(); state.multi.type.clear(); initFilters(false); render(); $('#fileMeta').textContent = 'Base limpa. Arraste novos CSVs para continuar.' }; $('#modalClose').onclick = () => $('#modal').classList.remove('show'); $('#modal').onclick = e => { if (e.target === $('#modal')) $('#modal').classList.remove('show') }; document.addEventListener('click', e => { if (!e.target.closest('.multi')) $$('.multi').forEach(x => x.classList.remove('open')) });
+    $('#btnRules').onclick = rules; $('#btnExport').onclick = exportResult; $('#btnUnmapped').onclick = exportUnmapped; $('#btnReset').onclick = resetFilters; $('#btnPreset').onclick = preset; $('#btnCad').onclick = () => $('#cadInput').click(); $('#cadInput').onchange = e => { if (e.target.files[0]) importCadastro(e.target.files[0]); e.target.value = '' }; $('#btnClear').onclick = () => { if (!confirm('Limpar toda a base carregada deste HTML?')) return; state.rows = []; state.keys.clear(); state.files = []; state.ready = true; state.multi.city.clear(); state.multi.group.clear(); state.multi.type.clear(); initFilters(false); render(); $('#fileMeta').textContent = 'Base limpa. Arraste novos CSVs para continuar.' }; $('#modalClose').onclick = () => $('#modal').classList.remove('show'); $('#modal').onclick = e => { if (e.target === $('#modal')) $('#modal').classList.remove('show') };
 
     /* ===== APRESENTAÇÃO: RESULTADO CENTRAL ===== */
     function presentationCityMembers(label){
@@ -227,12 +246,28 @@ function aggregate(rows){
     }
     const __presentationRequestedCity = new URLSearchParams(location.search).get('cidade') || '';
     let __presentationCityApplied = false;
+    let tcMainCitiesOnly = false;
+    const tcCityFilter=$('#mCity');
+    if(!environment.technicalVisit && $('#tcTools')?.contains(tcCityFilter)){
+      tcCityFilter.after(createReferenceMainCitiesButton(document,'presentation-city-btn tc-main-cities-toggle',tcMainCitiesOnly,enabled=>{
+        tcMainCitiesOnly=enabled;
+        if(enabled){
+          const hidden=[...state.multi.city].filter(city=>!isQualityMainCity(city));
+          if(hidden.length){
+            hidden.forEach(city=>state.multi.city.delete(city));
+            setupMulti('#mCity',uniq(state.rows.map(row=>row.city)),state.multi.city);
+          }
+        }
+        render();
+      }));
+    }
     const __baseRenderPresentation = render;
     function presentationCityList(){ return qualityCityOptions(state.rows.map(x=>x.city)); }
     function updatePresentationCityStrip(){
       const root=$('#presentationCityStrip'); if(!root) return;
-      const cities=presentationCityList();
+      const cities=referenceCityShortcuts(presentationCityList(),tcMainCitiesOnly);
       const selected=qualityCityKey(presentationSelectedCityLabel());
+      root.classList.toggle('main-city-shortcuts',tcMainCitiesOnly);
       root.innerHTML='<span class="city-label">Cidade</span>'+[
         `<button class="presentation-city-btn ${!selected?'on':''}" data-city="">Todas</button>`,
         ...cities.map(c=>`<button class="presentation-city-btn ${selected===qualityCityKey(c)?'on':''}" data-city="${esc(c)}">${esc(c)}</button>`)
@@ -520,9 +555,11 @@ function renderTable(){
  tb.querySelectorAll('tr[data-i]').forEach(tr=>tr.onclick=()=>showTech(R[Number(tr.dataset.i)]));tcWireMetricLinks(tb);tcWireCurrentResults(tb);tcWireProjectionLinks(tb);
 }
 let tcToolsOpen=false;
+const tcToolFilterMenus=referenceTCFilterMenus($('#tcTools'),environment);
 try{tcToolsOpen=localStorage.getItem('tc_tools_open_127')==='1';}catch(e){}
 function tcSetToolsOpen(open){
  tcToolsOpen=!!open;$('#tcTools').hidden=!tcToolsOpen;document.body.classList.toggle('tc-tools-open',tcToolsOpen);
+ if(!tcToolsOpen)tcToolFilterMenus.closeAll();
  try{localStorage.setItem('tc_tools_open_127',tcToolsOpen?'1':'0');}catch(e){}
  const b=$('#tcToolsToggle');if(b){b.textContent=(tcToolsOpen?'Ocultar':'Importação e filtros')+(tcToolsOpen?' ▴':' ▾');b.setAttribute('aria-expanded',String(tcToolsOpen));}
 }
@@ -671,16 +708,24 @@ window.setUnifiedMonth=month=>window.setUnifiedMonths(month?[month]:[]);
 function tcRefreshMonthPicker(){
  const {months,selected}=window.getUnifiedMonths(),signature=JSON.stringify([months,selected]),root=$('#tcMonthOptions');if(root.dataset.signature===signature)return;root.dataset.signature=signature;
  const all=!selected.length||months.every(m=>selected.includes(m));$('#tcMonthLabel').textContent=all?'Todos os meses':selected.length===1?monthLabel(selected[0]):selected.length+' meses selecionados';
- root.innerHTML='<label class="all-months"><input type="checkbox" data-tc-all '+(all?'checked':'')+'>Todos os meses</label>'+months.map(m=>`<label><input type="checkbox" data-tc-month="${m}" ${all||selected.includes(m)?'checked':''}>${esc(monthLabel(m))}</label>`).join('');
- root.querySelector('[data-tc-all]').indeterminate=!all&&selected.length>0;
- root.querySelector('[data-tc-all]').onchange=e=>window.setUnifiedMonths(referenceMonthSelection(months,selected,'*',e.target.checked));
- root.querySelectorAll('[data-tc-month]').forEach(box=>box.onchange=()=>window.setUnifiedMonths(referenceMonthSelection(months,selected,box.dataset.tcMonth,box.checked)));
+ const options=JSON.stringify(months);
+ if(root.dataset.options!==options){
+  // Keep existing inputs while checking months, so focus and menu scroll stay in place.
+  root.dataset.options=options;
+  root.innerHTML='<label class="all-months"><input type="checkbox" data-tc-all>Todos os meses</label>'+months.map(m=>`<label><input type="checkbox" data-tc-month="${m}">${esc(monthLabel(m))}</label>`).join('');
+  root.onchange=e=>{
+   const input=e.target;
+   if(input.matches('input[type="checkbox"]'))window.setUnifiedMonths(referenceMonthSelection(months,tcSelectedMonths(),input.dataset.tcMonth||'*',input.checked));
+  };
+ }
+ const selectedSet=new Set(selected),allInput=root.querySelector('[data-tc-all]');
+ allInput.checked=all;allInput.indeterminate=!all&&selected.length>0;
+ root.querySelectorAll('[data-tc-month]').forEach(box=>box.checked=all||selectedSet.has(box.dataset.tcMonth));
 }
 const tcInitMultiMonths=initFilters;initFilters=function(defaults=false){const available=uniq(state.rows.map(monthKey));state.selectedMonths=defaults?(environment.technicalVisit?[]:referenceMonthSelection(available,[],'*',false)):tcSelectedMonths().filter(m=>available.includes(m));tcInitMultiMonths(defaults);$('#fMonth').value=tcSelectedMonths().length===1?tcSelectedMonths()[0]:'';tcRefreshMonthPicker();};
-const tcRenderFilters=render;render=function(){tcRenderFilters();tcRefreshMonthPicker();const range=[tcDates.start,tcDates.end].filter(Boolean).map(tcDateLabel).join(' a ');if(range&&$('#tcPanelContext'))$('#tcPanelContext').textContent+=' · trabalho: '+range;};
+const tcRenderFilters=render;render=function(){tcRenderFilters();tcRefreshMonthPicker();tcToolFilterMenus.reposition();const range=[tcDates.start,tcDates.end].filter(Boolean).map(tcDateLabel).join(' a ');if(range&&$('#tcPanelContext'))$('#tcPanelContext').textContent+=' · trabalho: '+range;};
 function tcChangeDates(){const range={start:$('#tcDateStart').value,end:$('#tcDateEnd').value};if(range.start&&range.end&&range.start>range.end){$('#tcRangeError').textContent='A data inicial deve ser anterior ou igual à final.';return;}if(window.parent!==window&&window.parent.applyUnifiedDates)window.parent.applyUnifiedDates(range);else window.setUnifiedDates(range);}
 ['tcDateStart','tcDateEnd'].forEach(id=>$('#'+id).addEventListener('change',tcChangeDates));
-document.addEventListener('click',e=>{if(!e.target.closest('#tcMonthPicker'))$('#tcMonthPicker').open=false;});
 
     
   
@@ -768,7 +813,7 @@ window.setUnifiedUnits=function(values){
    active=true;document.body.classList.add('slides-frame-active');closeDetails();
    tcSelectedUnits.clear();filterIds.forEach(id=>$('#'+id).value='');Object.values(state.multi).forEach(set=>set.clear());tcSupervisors.clear();
    state.view='panel';state.focus=null;state.sort={key:'status',month:null,dir:1};tcSupervisorMode=false;
-   tcToolsOpen=false;$('#tcTools').hidden=true;document.body.classList.remove('tc-tools-open');syncCompanyOptions();
+   tcToolsOpen=false;$('#tcTools').hidden=true;tcToolFilterMenus.closeAll();document.body.classList.remove('tc-tools-open');syncCompanyOptions();
    return snapshot;
   },
   show(slide){

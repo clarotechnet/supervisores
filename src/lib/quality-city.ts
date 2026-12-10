@@ -1,6 +1,6 @@
 import { norm } from "./quality-math";
 
-const labels = new Map([
+const mainCityLabels = new Map([
   ["FORTALEZA", "Fortaleza"],
   ["MOSSORO", "Mossoró"],
   ["NATAL/PARNAMIRIM", "Natal / Parnamirim"],
@@ -20,7 +20,11 @@ export function qualityCityKey(value: string): string {
 }
 
 export function qualityCityLabel(value: string): string {
-  return labels.get(qualityCityKey(value)) ?? clean(value);
+  return mainCityLabels.get(qualityCityKey(value)) ?? clean(value);
+}
+
+export function isQualityMainCity(value: string): boolean {
+  return mainCityLabels.has(qualityCityKey(value));
 }
 
 const labelScore = (label: string) =>
@@ -33,7 +37,7 @@ export function qualityCityOptions(values: Iterable<string>): string[] {
   for (const value of new Set(values)) {
     const key = qualityCityKey(value);
     if (!key) continue;
-    const label = labels.get(key) ?? clean(value);
+    const label = mainCityLabels.get(key) ?? clean(value);
     const score = labelScore(label);
     const current = options.get(key);
     if (

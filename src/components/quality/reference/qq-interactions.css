@@ -121,6 +121,10 @@
   outline-offset: 2px;
 }
 
+.city-strip.main-city-shortcuts {
+  flex-wrap: wrap;
+}
+
 @container quality-frame (max-width: 600px) {
   .qq-ranking-table {
     min-width: 0;
