@@ -2,7 +2,8 @@
 import { qqChartPointMarkup, wireQQChartDrilldown } from "../reference-qq-charts";
 import { bindQQMigrationGoal } from "../reference-qq-goals";
 import { createQQLoginRanking, qqLoginMatrixHeading } from "../reference-qq-login-ranking";
-import { qualityCityKey, qualityCityLabel as presentationCityLabel, qualityCityOptions } from "../../../lib/quality-city";
+import { isQualityMainCity, qualityCityKey, qualityCityLabel as presentationCityLabel, qualityCityOptions } from "../../../lib/quality-city";
+import { appendReferenceMainCitiesToggle, referenceCityShortcuts } from "../reference-main-cities";
 export function mountQQ(environment) {
 const {document,window,localStorage,location,ResizeObserver,setTimeout,clearTimeout,requestAnimationFrame}=environment;
 const qqLoginRanking=createQQLoginRanking(document);
@@ -359,6 +360,7 @@ $('drop').ondrop=e=>{e.preventDefault();$('drop').classList.remove('on');if(e.da
 $('clr').onclick=()=>{RECS=[];qqSaveVersion++;try{localStorage.setItem('dashQualif_conferida_20261007_v2','[]')}catch(e){}init(true);msg('Dados removidos.')};
 
 /* ===== APRESENTAÇÃO: DUAS MÉTRICAS NA MESMA TELA + FOCO POR CIDADE ===== */
+let qqMainCitiesOnly=false;
 function presentationCities(){
  return qualityCityOptions(RECS.map(recCity));
 }
@@ -371,15 +373,21 @@ function setPresentationCity(city){
  }catch(e){}
  draw();
 }
+function toggleMainCities(enabled){
+ qqMainCitiesOnly=enabled;
+ if(enabled&&S.city&&!isQualityMainCity(S.city))setPresentationCity('');
+ else draw();
+}
 function renderPresentationCityStrip(){
  const root=$('cityStrip');if(!root)return;
  const cities=presentationCities();
  if(S.city){const key=qualityCityKey(S.city);S.city=cities.find(c=>qualityCityKey(c)===key)||'';}
  root.innerHTML='<span class="city-label">Cidade</span>'+[
   `<button class="city-btn ${!S.city?'on':''}" data-city="">Todas</button>`,
-  ...cities.map(c=>`<button class="city-btn ${S.city===c?'on':''}" data-city="${String(c).replace(/&/g,'&amp;').replace(/"/g,'&quot;').replace(/</g,'&lt;')}">${String(c).replace(/&/g,'&amp;').replace(/</g,'&lt;')}</button>` )
+  ...referenceCityShortcuts(cities,qqMainCitiesOnly).map(c=>`<button class="city-btn ${S.city===c?'on':''}" data-city="${String(c).replace(/&/g,'&amp;').replace(/"/g,'&quot;').replace(/</g,'&lt;')}">${String(c).replace(/&/g,'&amp;').replace(/</g,'&lt;')}</button>` )
  ].join('');
  root.querySelectorAll('[data-city]').forEach(b=>b.onclick=()=>setPresentationCity(b.dataset.city));
+ appendReferenceMainCitiesToggle(root,'city-btn',qqMainCitiesOnly,toggleMainCities);
  const link=$('goTech');if(link){link.href='#';link.onclick=e=>{e.preventDefault();window.parent.show?.('tc')};}
 }
 const __legacyDraw=draw;
@@ -1276,13 +1284,14 @@ function qqRenderGeneral(){
  root.classList.toggle('gg-many-units',ctx.displayUnits.length>5);
  root.classList.toggle('gg-monthly-mode',ctx.monthlyMode);
  root.classList.toggle('gg-single-screen',ctx.selected.length===1&&!detailed);
- const cities=qualityCityOptions(ctx.data.map(recCity)),cityKey=qualityCityKey(S.city);
+ const cities=referenceCityShortcuts(qualityCityOptions(ctx.data.map(recCity)),qqMainCitiesOnly),cityKey=qualityCityKey(S.city);
  root.innerHTML=`<div class="gg-toolbar"><div class="gg-heading"><b>QUEBRA QUALIFICADA — VISÃO GERAL</b><small>${periods||'Sem dados'} · ${ctx.current.length.toLocaleString('pt-BR')} O.S. · ${ctx.monthlyMode?'Análise mensal':'Evolução dos últimos 10 dias'} · dados até ${ctx.current.length?ctx.current.map(r=>r.d).sort().at(-1).split('-').reverse().join('/'):'—'}</small></div><div class="gg-city-buttons"><button data-gg-city="" class="${!cityKey?'on':''}">Todas</button>${cities.map(c=>`<button data-gg-city="${qqEscape(c)}" class="${cityKey===qualityCityKey(c)?'on':''}">${qqEscape(c)}</button>`).join('')}</div><label class="unified-unit-local">Unidade de negócio <select id="ggUnit" aria-label="Unidade de negócio da visão geral"><option value="">Todas</option>${ctx.units.map(u=>`<option value="${qqEscape(u)}" ${qqGeneralUnit===u?'selected':''}>${qqEscape(u)}</option>`).join('')}</select></label><button id="ggMethod">Critérios / fontes</button></div>
  <section class="gg-card gg-chart"><h3>QUEBRA DE AGENDA · ${qqEscape(periods||'Sem dados')} <span>${fronts.map(f=>`<i style="background:${QQ_FRONT_COLOR[f]}"></i>${f}`).join(' ')}</span></h3><div class="gg-chart-inner">${ctx.current.length?qqGeneralBars(ctx):'<div class="empty">Sem O.S. de ND, PME, MIG ou ME para a unidade e os filtros selecionados.</div>'}</div></section>
  <div class="gg-tables gg-summary-side-by-side" style="--gg-summary-height:${Math.min(300,23+Math.max(ctx.dailyUnits.length,ctx.displayUnits.length)*106)}px"><section class="gg-card gg-summary-daily"><h3>QUALIFICADAS | ÚLTIMOS 10 DIAS COM DADOS <small>${ctx.days.length?ctx.days[0].split('-').reverse().join('/')+' a '+ctx.days.at(-1).split('-').reverse().join('/'):'Sem dados'}</small></h3><div class="gg-table-scroll"><table><thead><tr><th>Unidade / frente</th>${ctx.days.map(d=>`<th>${d.slice(8)}/${d.slice(5,7)}</th>`).join('')}</tr></thead><tbody>${daily||'<tr><td>Sem dados</td></tr>'}</tbody></table></div></section><section class="gg-card gg-summary-monthly">${monthlyMarkup}</section></div>
  ${detail}
  <div class="gg-caption">%Qualificada = soma das categorias ÷ O.S. · PME separado de ND nesta visão · células vazias = sem base ou percentual zero · clique nas barras, categorias ou percentuais para consultar os logins e as O.S. · Evolução diária = últimas 10 datas com dados, incluindo o mês anterior · O filtro de meses deste quadro altera somente a evolução mensal · MoM = mês atual menos mês anterior, em p.p.; mês atual vazio considera 0 nesta comparação · Mensal: referências Claro informadas quando a base completa corresponde ao período; detalhes mostram a composição da planilha${ctx.data.some(r=>!r.sv)?' · Reimporte a planilha para incluir PME/ME e os detalhes da O.S.':''}</div>`;
  root.querySelectorAll('[data-gg-city]').forEach(b=>b.onclick=()=>{S.city=b.dataset.ggCity;qqGeneralUnit='';draw()});
+ appendReferenceMainCitiesToggle(root.querySelector('.gg-city-buttons'),'',qqMainCitiesOnly,toggleMainCities,root);
  $('ggUnit').onchange=e=>{qqGeneralUnit=e.target.value;draw()};
  root.querySelectorAll('[data-general-bar]').forEach(el=>{
   const open=()=>{const rows=ctx.current.filter(r=>r.un===el.dataset.unit&&(r.gf||r.f)===el.dataset.front);qqOpenGeneralRecords(rows,el.dataset.unit+' · '+el.dataset.front+' · '+periods,'offenders','b')};

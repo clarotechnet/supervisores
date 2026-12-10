@@ -1,4 +1,39 @@
 /* Presentation-only chrome; the original table and calculations stay intact. */
+.presentation-city-strip.main-city-shortcuts {
+  flex-wrap: wrap;
+}
+
+.reference-body.unified-embed #tcTools.tc-tools:not([hidden]) {
+  max-height: min(calc(var(--reference-viewport) - 68px), calc(100dvh - 68px));
+}
+
+#tcTools .tc-main-cities-toggle {
+  width: 100%;
+  min-height: 28px;
+  margin-top: 6px;
+  border-radius: 6px;
+  white-space: normal;
+}
+
+#tcTools .tc-bounded-filter-menu {
+  box-sizing: border-box;
+  inset: 0 auto auto 0;
+  min-width: 0;
+  max-height: 0;
+  overflow-x: hidden;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  visibility: hidden;
+}
+
+#tcTools .tc-bounded-filter-menu[data-positioned] {
+  visibility: visible;
+}
+
+#tcTools .tc-bounded-filter-menu label {
+  overflow-wrap: anywhere;
+}
+
 .reference-body:is(.presentation-mode, .slides-frame-active) #panelView > .tablecard > .tabletop,
 .reference-body:is(.presentation-mode, .slides-frame-active) #tcSupervisorControls {
   display: none !important;
