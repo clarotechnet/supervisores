@@ -2,9 +2,11 @@
 import { isSlaOffenderChartCode } from '../../../lib/sla-code-chart';
 import { createSlaDirectoryPresentation } from '../../../lib/sla-directory';
 import { createSlaTableSort } from '../../../lib/sla-table-sort';
+import { mountSlaBreakdowns } from '../sla-breakdowns-panel';
 export function mountSla(environment){
 const {document,window}=environment;
 const technicians=createSlaDirectoryPresentation(()=>window.parent.getSupervisorMap());
+const breakdownCharts=mountSlaBreakdowns(document,(rows,title,note)=>openDrill(rows,title,'all',{note}));
 
 const serviceSort=createSlaTableSort(document,'serviceBody',[
  {type:'text',value:r=>r.name},
@@ -498,8 +500,6 @@ function renderCodes(){
 function renderFamilies(){const subset=groupedCurrent.filter(g=>g.logs>0),data=summarize(subset,g=>g.offenderFamily||'Não informado').map(d=>({...d,value:d.rows.length})).sort((a,b)=>b.value-a.value);renderBars('familyChart',data,{value:'value',percent:true,total:subset.length,onClick:d=>openDrill(d.rows,`Família de baixa · ${d.name}`,'all')});}
 function renderServiceAndTech(){renderServiceAndTechV15();$('serviceNote').textContent=rawCurrent.some(isConsolidated)?'Atendimentos com log · por tipo da OS registrada':'OS de origem com log · por tipo de OS';}
 function renderLogAndContracts(){
- const logs=summarize(groupedCurrent.filter(g=>g.logs>0),g=>String(g.logs)).map(d=>({...d,value:d.rows.length})).sort((a,b)=>Number(b.name)-Number(a.name));
- renderCountBars('logDistChart',logs,{label:'atendimentos',onClick:d=>drillFor(d,`Atendimentos com ${d.name} logs`,'all')});
  const contracts=summarize(groupedCurrent.filter(g=>g.logs>0),g=>JSON.stringify([g.contract,g.city])).map(d=>({...d,name:d.rows[0].contract,title:d.rows[0].contract+' · '+d.rows[0].city,value:d.rows.reduce((s,g)=>s+g.logs,0)})).sort((a,b)=>b.value-a.value).slice(0,25);
  renderCountBars('contractChart',contracts,{onClick:d=>drillFor(d,`Contrato ${d.title}`,'all')});
 }
@@ -686,9 +686,10 @@ function renderAll(){
  renderCombo('monthlyChart',monthly);
  $('monthlyNote').textContent='Todos os gráficos seguem o mesmo período: '+requestedPeriod()+'. Para visualizar o histórico completo, limpe as datas e o mês e selecione o Excel anterior.';
  renderDaily();renderCodes();renderFamilies();renderServiceAndTech();renderLogAndContracts();renderDetails();renderAudit();renderReference();renderLogParticipation(monthly);renderUnitScope();renderOctoberComparison();renderBaseDeltas();
+ breakdownCharts.render(groupedCurrent,rawCurrent,serviceData,metricMode);
  $('auditBody').innerHTML+=`<p><b>Corte aplicado:</b> ${esc(requestedPeriod())}. Indicadores, mensal, diário, rankings, contratos e exportação do analítico usam o mesmo recorte. O agrupamento é feito após os filtros pela data do relatório.</p><p><b>Participação dos logs:</b> L ÷ (A + L) × 100. Esta medida é explicitada para conferência; a captura recebida não documenta a fórmula usada pela operadora.</p>`;
 }
-function clearFilters(){selectedLocations.clear();$('fLocSearch').value='';['fMonth','fType','fSegment','fBU','fUF','fDateFrom','fDateTo','detailSearch'].forEach(id=>$(id).value='');renderLocationOptions();renderAll();}
+function clearFilters(){breakdownCharts.clearCode();selectedLocations.clear();$('fLocSearch').value='';['fMonth','fType','fSegment','fBU','fUF','fDateFrom','fDateTo','detailSearch'].forEach(id=>$(id).value='');renderLocationOptions();renderAll();}
 
 function comparisonBaseline(){return $('deltaBase').value==='history'?{key:'history',rows:archivedRows,name:'Excel anterior',source:INITIAL.history.source}:{key:'previousCsv',rows:previousCsvRows,name:'CSV anterior',source:INITIAL.previousCsv.source};}
 function referenceRows(rows){return rows.filter(r=>r.indicator==='Sla Garantia Total'&&r.city==='Fortaleza'&&r.uf==='CE'&&r.businessUnit===FORTALEZA_UNIT&&yyyymm(r.reportDate)==='2026/10');}

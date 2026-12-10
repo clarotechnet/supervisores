@@ -13,6 +13,9 @@ export interface SlaRecord extends Record<string, Json | undefined> {
   taskCount: number;
   recordKey: string;
   sourceFormat: string;
+  product?: string;
+  migration?: string;
+  technology?: string;
 }
 export type SlaStats = Record<string, Json | undefined>;
 export interface SlaMetric {

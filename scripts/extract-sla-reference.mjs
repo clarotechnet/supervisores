@@ -5,6 +5,11 @@ import ts from "typescript";
 import postcss from "postcss";
 import { applySlaDirectoryBindings } from "./sla-directory-bindings.mjs";
 import { applySlaTableSortBindings, slaTableSortSetup } from "./sla-table-sort-bindings.mjs";
+import {
+  applySlaBreakdownBindings,
+  applySlaBreakdownImportFields,
+  slaBreakdownSetup,
+} from "./sla-breakdown-bindings.mjs";
 const path = process.argv[2];
 if (!path) throw Error("Provide the reviewed SLA HTML.");
 const html = fs.readFileSync(path, "utf8");
@@ -74,6 +79,7 @@ code = code.replace(
 );
 code = applySlaDirectoryBindings(code);
 code = applySlaTableSortBindings(code);
+code = applySlaBreakdownBindings(code);
 if (/\b(?:eval\s*\(|fetch\s*\(|XLSX\.|new Function)/.test(code))
   throw Error("Unexpected external/executable dependency in SLA port.");
 const folder = "src/components/quality/sla-reference";
@@ -103,7 +109,7 @@ if(!environment.editable){$('fileInput').disabled=true;document.querySelector('l
 `;
 fs.writeFileSync(
   `${folder}/sla-engine.js`,
-  `// Reviewed SLA reference ${hash}. No embedded personal records.\nimport { isSlaOffenderChartCode } from '../../../lib/sla-code-chart';\nimport { createSlaDirectoryPresentation } from '../../../lib/sla-directory';\nimport { createSlaTableSort } from '../../../lib/sla-table-sort';\nexport function mountSla(environment){\nconst {document,window}=environment;\nconst technicians=createSlaDirectoryPresentation(()=>window.parent.getSupervisorMap());\n${slaTableSortSetup}\n${code}\n${adapter}\nreturn window;\n}\n`,
+  `// Reviewed SLA reference ${hash}. No embedded personal records.\nimport { isSlaOffenderChartCode } from '../../../lib/sla-code-chart';\nimport { createSlaDirectoryPresentation } from '../../../lib/sla-directory';\nimport { createSlaTableSort } from '../../../lib/sla-table-sort';\nimport { mountSlaBreakdowns } from '../sla-breakdowns-panel';\nexport function mountSla(environment){\nconst {document,window}=environment;\nconst technicians=createSlaDirectoryPresentation(()=>window.parent.getSupervisorMap());\n${slaBreakdownSetup}\n${slaTableSortSetup}\n${code}\n${adapter}\nreturn window;\n}\n`,
 );
 fs.writeFileSync(
   `${folder}/sla-engine.d.ts`,
@@ -139,7 +145,7 @@ const constants =
   "let importStats={};const metricMode='attendance';const uniqueParts=v=>[...new Set(norm(v).split(',').map(norm).filter(Boolean))];const isConsolidated=r=>r.sourceFormat==='consolidated';";
 fs.writeFileSync(
   "src/lib/sla-math.js",
-  `// Exact business functions from reviewed reference ${hash}.\n${constants}\n${functions}\nexport function normalizeSlaRows(raw,options={}){const records=standardizeImported(raw,options);return {records,stats:{...importStats}};}\nexport {csvToRows,groupRows,calc,parseDate};\n`,
+  `// Exact business functions from reviewed reference ${hash}.\nimport { addSlaBreakdownFields } from './sla-breakdown-fields.js';\n${constants}\n${applySlaBreakdownImportFields(functions)}\nexport function normalizeSlaRows(raw,options={}){const records=standardizeImported(raw,options);return {records,stats:{...importStats}};}\nexport {csvToRows,groupRows,calc,parseDate};\n`,
 );
 const styles = [...html.matchAll(/<style[^>]*>([\s\S]*?)<\/style>/gi)]
   .map((match) => match[1])

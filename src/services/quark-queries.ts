@@ -9,16 +9,18 @@ import {
   fetchQuarkPunches,
 } from "@/services/quark";
 
-type QuarkResource = "people" | "directories" | "days" | "punches" | "homes" | "lastSync";
+type QuarkTabResource = "people" | "directories" | "days" | "punches" | "homes" | "lastSync";
+type QuarkResource = QuarkTabResource | "deviationPunches";
 
 const tabResources = {
   hours: ["days"],
   people: ["homes"],
   occurrences: ["days", "punches"],
+  deviations: [],
   locations: ["punches", "homes"],
   directory: ["homes"],
   homes: ["homes"],
-} satisfies Record<string, QuarkResource[]>;
+} satisfies Record<string, QuarkTabResource[]>;
 
 export type QuarkTab = keyof typeof tabResources;
 export type QuarkPunchRefresh = {
@@ -36,12 +38,14 @@ const resourceKey = (userId: string, resource: QuarkResource) =>
 const cacheOptions = { staleTime: 2 * 60_000, gcTime: 5 * 60_000 };
 
 export function quarkDashboardQueries(userId: string, tab: QuarkTab, start: string, end: string) {
-  const needed: readonly QuarkResource[] = tabResources[tab];
-  const required: QuarkResource[] = ["people", "directories", ...needed];
+  const needed: readonly QuarkTabResource[] = tabResources[tab];
+  const required: QuarkTabResource[] = ["people", "directories", ...needed];
   const periodValid = Boolean(start && end && start <= end);
   return {
     periodValid,
-    invalidPeriod: !periodValid && (needed.includes("days") || needed.includes("punches")),
+    invalidPeriod:
+      !periodValid &&
+      (tab === "deviations" || needed.includes("days") || needed.includes("punches")),
     required,
     options: {
       people: queryOptions({
@@ -81,7 +85,13 @@ export function quarkDashboardQueries(userId: string, tab: QuarkTab, start: stri
   };
 }
 
-export const QUARK_SYNC_RESOURCES = ["people", "days", "punches", "lastSync"] as const;
+export const QUARK_SYNC_RESOURCES = [
+  "people",
+  "days",
+  "punches",
+  "lastSync",
+  "deviationPunches",
+] as const;
 
 export async function refreshQuarkQueries(
   client: QueryClient,

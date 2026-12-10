@@ -3,6 +3,7 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { createFileRoute } from "@tanstack/react-router";
 import {
   AlertTriangle,
+  ArrowLeftRight,
   Building2,
   Clock3,
   Database,
@@ -29,6 +30,7 @@ import { QuarkLocationMap } from "@/components/QuarkLocationMap";
 import { QuarkHomeRadiusInput } from "@/components/QuarkHomeRadiusInput";
 import { QuarkNearPunchSelection } from "@/components/QuarkNearPunchSelection";
 import { QuarkBankHours } from "@/components/QuarkBankHours";
+import { QuarkDeviations } from "@/components/QuarkDeviations";
 import { Button } from "@/components/ui/button";
 import {
   Dialog,
@@ -282,30 +284,31 @@ function QuarkPage({ userId }: { userId: string }) {
         .sort((a, b) => a.full_name.localeCompare(b.full_name, "pt-BR")),
     [technicalPeople],
   );
+  const filterPeople = activeTab === "deviations" ? peopleView : technicalPeople;
   const units = useMemo(
     () => [
       ...new Map(
-        technicalPeople.map((person) => [String(person.unit_id), person.unit_name]),
+        filterPeople.map((person) => [String(person.unit_id), person.unit_name]),
       ).entries(),
     ],
-    [technicalPeople],
+    [filterPeople],
   );
   const cities = useMemo(
-    () => [...new Set(technicalPeople.map(resolvePersonCity))].filter(Boolean).sort(),
-    [technicalPeople],
+    () => [...new Set(filterPeople.map(resolvePersonCity))].filter(Boolean).sort(),
+    [filterPeople],
   );
   const sectors = useMemo(
-    () => [...new Set(technicalPeople.map(resolvePersonSector))].filter(Boolean).sort(),
-    [technicalPeople],
+    () => [...new Set(filterPeople.map(resolvePersonSector))].filter(Boolean).sort(),
+    [filterPeople],
   );
   const supervisors = useMemo(
     () =>
       [
         ...new Set(
-          technicalPeople.map((person) => person.directory?.supervisor).filter(Boolean) as string[],
+          filterPeople.map((person) => person.directory?.supervisor).filter(Boolean) as string[],
         ),
       ].sort(),
-    [technicalPeople],
+    [filterPeople],
   );
   const filteredPeople = useMemo(() => {
     const query = search.trim().toLocaleLowerCase("pt-BR");
@@ -800,14 +803,17 @@ function QuarkPage({ userId }: { userId: string }) {
       );
       const next = { personKey: personKey(mapPerson), ...mapRange, punches: refreshed };
       setMapRefresh(next);
-      await applyQuarkPunchRefresh(queryClient, userId, next);
+      await Promise.all([
+        applyQuarkPunchRefresh(queryClient, userId, next),
+        refreshQuarkQueries(queryClient, userId, ["deviationPunches"]),
+      ]);
       toast.success(`${refreshed.length} batida(s) de localização atualizadas.`);
     } catch (error) {
       console.error("[Quark] Falha ao atualizar localizações", error);
       toast.error(
         error instanceof Error ? error.message : "Não foi possível consultar as localizações.",
       );
-      void refreshQuarkQueries(queryClient, userId, ["punches"]);
+      void refreshQuarkQueries(queryClient, userId, ["punches", "deviationPunches"]);
     } finally {
       setSyncingLocations(false);
     }
@@ -1084,7 +1090,7 @@ function QuarkPage({ userId }: { userId: string }) {
             id="quark-search"
             value={search}
             onChange={(event) => setSearch(event.target.value)}
-            placeholder="Nome, matrícula ou função"
+            placeholder={activeTab === "deviations" ? "Nome, login TOA ou matrícula" : "Nome, matrícula ou função"}
           />
         </div>
         <FilterSelect
@@ -1128,6 +1134,9 @@ function QuarkPage({ userId }: { userId: string }) {
             </TabsTrigger>
             <TabsTrigger value="occurrences">
               <AlertTriangle className="mr-1.5 size-3.5" /> Ocorrências
+            </TabsTrigger>
+            <TabsTrigger value="deviations">
+              <ArrowLeftRight className="mr-1.5 size-3.5" /> Desvios
             </TabsTrigger>
             <TabsTrigger value="locations">
               <MapPin className="mr-1.5 size-3.5" /> Localizações
@@ -1322,6 +1331,20 @@ function QuarkPage({ userId }: { userId: string }) {
               </Table>
               {!occurrences.length && <Empty text="Nenhuma ocorrência encontrada no período." />}
             </Panel>
+          </QuarkLoadedTab>
+
+          <QuarkLoadedTab ready={tabReady} value="deviations" className="space-y-4">
+            <QuarkDeviations
+              userId={userId}
+              from={startDate}
+              to={endDate}
+              people={peopleView}
+              scope={{ search, unit, city, sector, supervisor }}
+              onPeriod={(from, to) => {
+                setStartDate(from);
+                setEndDate(to);
+              }}
+            />
           </QuarkLoadedTab>
 
           <QuarkLoadedTab ready={tabReady} value="locations" className="space-y-4">
