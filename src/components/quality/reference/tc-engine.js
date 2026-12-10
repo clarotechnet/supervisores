@@ -246,7 +246,7 @@ function aggregate(rows){
     }
     const __presentationRequestedCity = new URLSearchParams(location.search).get('cidade') || '';
     let __presentationCityApplied = false;
-    let tcMainCitiesOnly = false;
+    let tcMainCitiesOnly = !environment.technicalVisit;
     const tcCityFilter=$('#mCity');
     if(!environment.technicalVisit && $('#tcTools')?.contains(tcCityFilter)){
       tcCityFilter.after(createReferenceMainCitiesButton(document,'presentation-city-btn tc-main-cities-toggle',tcMainCitiesOnly,enabled=>{
