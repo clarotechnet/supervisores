@@ -788,10 +788,11 @@ export function VtRevisitas() {
                 })}
               </div>
               <p className="mt-2 text-xs text-muted-foreground">
-                {view === "orders" && "Clique em um indicador para filtrar a tabela. "}
-                Taxa = revisitas produtivas ÷ O.S. produtivas. Expurgadas não entram nas produtivas,
-                improdutivas nem revisitas. Preventiva Indoor I segue a baixa e não gera revisita.
-                Trocas de equipamento streaming não somam produtivas.
+                {view === "orders" && "Clique em um indicador para filtrar a tabela. "}A revisita é
+                atribuída à visita técnica produtiva original. Taxa = revisitas produtivas ÷ O.S.
+                produtivas. Expurgadas não entram nas produtivas, improdutivas nem revisitas.
+                Preventiva Indoor I segue a baixa e não gera revisita. Trocas de equipamento
+                streaming não somam produtivas.
               </p>
               {classified.length > team.rows.length && (
                 <p className="mt-1 text-xs text-muted-foreground">

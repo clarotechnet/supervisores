@@ -39,6 +39,8 @@ O painel classifica como **Expurgada** as baixas **203, 204, 400 (Correção de 
 
 Toda **O.S. expurgada** fica fora das produtivas, improdutivas e revisitas, mas permanece no total do recorte. Os códigos 0 e 1 seguem como **Cancelada**. **Visita Técnica – Virtua** com baixa **549 ou 540** é produtiva. **Troca de equipamento streaming** fica fora das produtivas, mas continua visível no detalhamento. **Visita técnica streaming** segue o cálculo normal.
 
+A O.S. original só pode gerar revisita se for um serviço de **Visita Técnica** produtivo, executado pela equipe VT. A baixa ou o `Prod = 1` do Sheets não substitui essa validação do serviço. Atendimento prioritário de manutenção, mudança de pacote e envio de chip não geram revisita como O.S. original. As regras de produtividade e de identificação do retorno permanecem as mesmas.
+
 **Manutenção Preventiva Indoor I** segue o código de baixa: por exemplo, **516 e 510** são produtivas e **302** é improdutiva. Cancelamentos e expurgos por código continuam valendo nesse serviço. A preventiva não conta como revisita nem serve de retorno para marcar a visita anterior, mesmo quando a equipe VT a executa. Marcações divergentes do XLSX não mudam essa regra.
 
 Preventivas, expurgadas e trocas de equipamento streaming não impedem um retorno válido posterior. O retorno é procurado por contrato e data, não pela posição da linha. Uma O.S. posterior à janela de nove dias não invalida um retorno dentro dela. Fora das regras acima, preservam-se as indicações não expurgadas conferidas no XLSX; na ausência delas, baixas abaixo de 400 são improdutivas. A taxa divide revisitas produtivas pelas O.S. produtivas. O cálculo do pagamento não usa `QT_REVISITA` nem os pontos do Técnico Certificado.
