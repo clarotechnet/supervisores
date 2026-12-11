@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { Link, useNavigate, useRouterState } from "@tanstack/react-router";
+import { Link, useNavigate } from "@tanstack/react-router";
 import {
   BarChart3,
   CalendarDays,
@@ -32,6 +32,7 @@ interface NavItem {
   label: string;
   hint: string;
   icon: typeof CalendarCheck;
+  exact?: boolean;
 }
 
 const VISTORIA_NAV: NavItem = {
@@ -60,7 +61,7 @@ const SUPERVISOR_NAV: NavItem[] = [
 ];
 
 const ADMIN_NAV: NavItem[] = [
-  { to: "/admin", label: "Visão geral", hint: "Todos os setores", icon: BarChart3 },
+  { to: "/admin", label: "Visão geral", hint: "Todos os setores", icon: BarChart3, exact: true },
   { to: "/admin/usuarios", label: "Usuários", hint: "Aprovações e acesso", icon: Users },
   { to: "/admin/atividades", label: "Atividades", hint: "Modelos e horários", icon: ClipboardList },
   { to: "/admin/relatorios", label: "Relatórios", hint: "Exportação CSV", icon: ShieldCheck },
@@ -108,7 +109,6 @@ export function AppShell({
   const [collapsed, setCollapsed] = useState(
     () => typeof window !== "undefined" && localStorage.getItem(SIDEBAR_COLLAPSED_KEY) === "true",
   );
-  const pathname = useRouterState({ select: (s) => s.location.pathname });
   const nav = isAdmin ? ADMIN_NAV : isController ? CONTROLLER_NAV : SUPERVISOR_NAV;
 
   const initials = (profile?.full_name || "US")
@@ -193,7 +193,7 @@ export function AppShell({
 
         <div
           className={cn(
-            "flex min-h-0 flex-1 flex-col overflow-y-auto overscroll-y-contain px-4 pb-6",
+            "sidebar-scrollbar flex min-h-0 flex-1 flex-col overflow-y-auto overscroll-y-contain px-4 pb-6",
             collapsed && "lg:px-3",
           )}
         >
@@ -208,7 +208,6 @@ export function AppShell({
 
           <nav className="grid gap-1">
             {nav.map((item) => {
-              const active = pathname === item.to || pathname.startsWith(item.to + "/");
               const Icon = item.icon;
               return (
                 <Link
@@ -216,12 +215,18 @@ export function AppShell({
                   to={item.to}
                   title={collapsed ? `${item.label} — ${item.hint}` : undefined}
                   onClick={() => setOpen(false)}
+                  activeOptions={{ exact: item.exact ?? false, includeSearch: false }}
+                  activeProps={{
+                    className:
+                      "bg-sidebar-accent text-sidebar-foreground shadow-[inset_3px_0_0_var(--area)]",
+                  }}
+                  inactiveProps={{
+                    className:
+                      "text-sidebar-foreground/70 hover:bg-sidebar-accent/60 hover:text-sidebar-foreground",
+                  }}
                   className={cn(
                     "grid grid-cols-[36px_1fr] items-center gap-2.5 rounded-xl p-2.5 text-left transition-colors",
                     collapsed && "lg:grid-cols-[36px] lg:justify-center lg:gap-0",
-                    active
-                      ? "bg-sidebar-accent text-sidebar-foreground shadow-[inset_3px_0_0_var(--area)]"
-                      : "text-sidebar-foreground/70 hover:bg-sidebar-accent/60 hover:text-sidebar-foreground",
                   )}
                 >
                   <span className="area-chip grid size-9 place-items-center rounded-lg">

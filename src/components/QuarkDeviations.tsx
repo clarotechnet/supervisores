@@ -219,9 +219,10 @@ export function QuarkDeviations({
             no Quark; não indica horas extras, tempo ocioso nem falta.
           </p>
           <p className="mt-1">
-            Dias sem técnico identificado ou sem dois horários distintos em cada fonte ficam sem
-            comparação. Pendências de vínculo aparecem com os filtros de unidade, cidade, setor e
-            supervisor em Todos.
+            Cada técnico com pelo menos um dia comparado entra uma vez no indicador. Dias sem
+            técnico identificado ou sem dois horários distintos em cada fonte ficam sem comparação.
+            Pendências de vínculo aparecem com os filtros de unidade, cidade, setor e supervisor em
+            Todos.
           </p>
         </details>
       </section>
@@ -266,7 +267,11 @@ export function QuarkDeviations({
         <>
           <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
             {[
-              ["Técnico-dias comparados", String(totals.count), `${totals.pending} sem comparação`],
+              [
+                "Técnicos comparados",
+                String(totals.technicians.length),
+                `${totals.pending} ${totals.pending === 1 ? "registro" : "registros"} sem comparação`,
+              ],
               [
                 "Diferença no início",
                 formatDeviation(totals.count ? totals.start : null),

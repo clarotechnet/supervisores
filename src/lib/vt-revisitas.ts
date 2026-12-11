@@ -204,7 +204,7 @@ const osHeaders = {
   municipality: ["CIDADE", "MUNICIPIO", "NMMUNICIPIO"],
   neighborhood: ["BAIRRO"],
   node: ["NODE"],
-  service: ["SERVICO", "TIPOSERVICO"],
+  service: ["SERVICO", "TIPOSERVICO", "SERVICO1"],
   code: ["CODBAIXA", "CODIGOBAIXA", "CD BAIXA"],
   status: ["STATUS"],
   closedAt: ["DATADABAIXA", "DATABAIXA"],
@@ -560,6 +560,8 @@ const isPreventiveIndoor = (order: VtOrder) =>
   nameKey(order.service) === "MANUTENCAO PREVENTIVA INDOOR I";
 const isStreamingEquipmentSwap = (order: VtOrder) =>
   nameKey(order.service) === "TROCA DE EQUIPAMENTO STREAMING";
+const isVtRevisitOrigin = (order: VtOrder) =>
+  /^(?:\d+\s*[-–—]\s*)?(?:VISITA TECNICA\b|VT$)/.test(nameKey(order.service));
 
 function inVtRevisitWindow(day: string, followupDay?: string) {
   if (!followupDay || followupDay.slice(0, 7) !== day.slice(0, 7)) return false;
@@ -636,6 +638,7 @@ export function classifyVtOrders(orders: readonly VtOrder[]): VtClassified[] {
           .some((following) => inVtRevisitWindow(order.day, following.day));
       const revisited =
         outcome.productive &&
+        isVtRevisitOrigin(order) &&
         !skipForRevisit[i] &&
         !onlyExcludedReturn &&
         (sheetRevisit ?? automatic);

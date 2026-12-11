@@ -172,6 +172,12 @@
   }
 }
 
+@utility sidebar-scrollbar {
+  color-scheme: dark;
+  scrollbar-width: thin;
+  scrollbar-color: color-mix(in srgb, var(--sidebar-foreground) 40%, var(--sidebar)) var(--sidebar);
+}
+
 @utility hero-surface {
   background: linear-gradient(
     120deg,

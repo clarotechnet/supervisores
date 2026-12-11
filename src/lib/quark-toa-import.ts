@@ -300,6 +300,62 @@ export function suggestQuarkToaBucket(fileName: string): string {
   );
 }
 
+const flatWorksheetPart = /^sheet\d+\.xml$/;
+const flatWorkbookMetadata =
+  /^(?:workbook|styles|sharedStrings)\.xml$|^_rels\/workbook\.xml\.rels$/;
+const packageMetadata = new Set(["[Content_Types].xml", "_rels/.rels"]);
+
+async function normalizeFlatToaXlsx(buffer: ArrayBuffer) {
+  const { strFromU8, strToU8, unzipSync, zipSync } = await import("fflate");
+  let remaining = 128 * 1024 * 1024;
+  const parts = unzipSync(new Uint8Array(buffer), {
+    filter: ({ name, originalSize }) => {
+      if (
+        !flatWorksheetPart.test(name) &&
+        !flatWorkbookMetadata.test(name) &&
+        !packageMetadata.has(name)
+      )
+        return false;
+      remaining -= originalSize;
+      if (remaining < 0) throw new Error("O XLSX do TOA excede o limite de descompactação.");
+      return true;
+    },
+  });
+  if (
+    !parts["workbook.xml"] ||
+    !parts["_rels/workbook.xml.rels"] ||
+    !Object.keys(parts).some((path) => flatWorksheetPart.test(path))
+  )
+    return undefined;
+
+  // The TOA places these XML parts at the ZIP root. ExcelJS looks for them under xl/.
+  const mappedPath = (path: string) =>
+    flatWorksheetPart.test(path)
+      ? `xl/worksheets/${path}`
+      : flatWorkbookMetadata.test(path)
+        ? `xl/${path}`
+        : path;
+  const compatible: Record<string, Uint8Array> = {};
+  for (const [path, part] of Object.entries(parts)) {
+    const workbookRels = path === "_rels/workbook.xml.rels";
+    compatible[mappedPath(path)] =
+      workbookRels || packageMetadata.has(path)
+        ? strToU8(
+            strFromU8(part).replace(
+              /(\b(?:Target|PartName)\s*=\s*)(["'])(\/?)([^"'<>]*)\2/g,
+              (tag, attribute: string, quote: string, root: string, target: string) => {
+                const relocated = mappedPath(target);
+                if (!Object.hasOwn(parts, target) || relocated === target) return tag;
+                const relative = workbookRels && !root ? relocated.slice("xl/".length) : relocated;
+                return `${attribute}${quote}${root}${relative}${quote}`;
+              },
+            ),
+          )
+        : part;
+  }
+  return zipSync(compatible, { level: 1 }).buffer;
+}
+
 export async function parseQuarkToaFile(
   file: Pick<File, "name" | "size" | "arrayBuffer">,
 ): Promise<QuarkToaImport> {
@@ -321,8 +377,14 @@ export async function parseQuarkToaFile(
     return parseQuarkToaRows([readDelimited(csv, delimiter)]);
   }
   const { default: ExcelJS } = await import("exceljs");
-  const workbook = new ExcelJS.Workbook();
+  let workbook = new ExcelJS.Workbook();
   await workbook.xlsx.load(buffer);
+  if (!workbook.worksheets.length) {
+    const compatible = await normalizeFlatToaXlsx(buffer);
+    if (!compatible) throw new Error("Não encontrei uma aba de atividades no XLSX do TOA.");
+    workbook = new ExcelJS.Workbook();
+    await workbook.xlsx.load(compatible);
+  }
   const sheets = workbook.worksheets.map((sheet) => {
     const rows: unknown[][] = [];
     sheet.eachRow((row) => {
@@ -330,5 +392,5 @@ export async function parseQuarkToaFile(
     });
     return rows;
   });
-  return parseQuarkToaRows(sheets, Boolean(workbook.properties.date1904));
+  return parseQuarkToaRows(sheets, workbook.properties?.date1904 ?? false);
 }

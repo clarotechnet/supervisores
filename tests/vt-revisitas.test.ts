@@ -406,6 +406,52 @@ describe("Revisitas VT", () => {
     expect(vtSummaries(rows, () => "Total")[0]).toMatchObject({ productive: 4, revisits: 1 });
   });
   it.each([
+    [409, "Mudança de pacote"],
+    [409, "ENVIO DE CHIP VIA TECNICO"],
+    [500, "ATENDIMENTO PRIORITARIO MANUTENCAO"],
+    [516, ""],
+  ])("não inicia revisita com a baixa %i sem uma VT original (%s)", (code, service) => {
+    const cancelled = order("cancelada", "2026-11-30", 0);
+    const original = order("original", "2026-12-01", code, "C1", { service });
+    const followup = order("retorno", "2026-12-03", 516);
+    for (const first of [
+      original,
+      {
+        ...original,
+        sheetClassification: { revisited: true, expunged: false, improductive: false },
+      },
+    ]) {
+      const rows = classifyVtOrders([followup, first, cancelled]);
+      expect(rows.find((r) => r.os === first.os)).toMatchObject({
+        productive: true,
+        revisited: false,
+        returnOs: "",
+      });
+      expect(rows.find((r) => r.os === cancelled.os)).toMatchObject({
+        cancelled: true,
+        revisited: false,
+      });
+      expect(vtSummaries(rows, () => "Total")[0]).toMatchObject({ productive: 2, revisits: 0 });
+    }
+  });
+  it.each([
+    " Visita Técnica – Virtua ",
+    "VISITA TECNICA DIGITAL",
+    "VISITA TECNICA STREAMING",
+    "48 - VISITA TECNICA - VIRTUA",
+    "VT",
+  ])("reconhece %s como VT original pelo serviço, não pela baixa", (service) => {
+    const rows = classifyVtOrders([
+      order("original", "2026-12-01", 500, "C1", { service }),
+      order("retorno", "2026-12-03", 516),
+    ]);
+    expect(rows.find((r) => r.os === "original")).toMatchObject({
+      productive: true,
+      revisited: true,
+      returnOs: "retorno",
+    });
+  });
+  it.each([
     [516, "productive"],
     [510, "productive"],
     [302, "improductive"],
@@ -697,8 +743,8 @@ describe("Revisitas VT", () => {
       ["original", "retorno"],
     ]);
   });
-  it("usa Prod, Improd e Expurgadas do Sheets sem recalcular as ordens conferidas", () => {
-    const columns = [...heading, "Mês", "Equipe", "Prod", "Improd", "Expurgadas"];
+  it("usa as marcações conferidas do Sheets e lê o serviço da coluna Serviço 1", () => {
+    const columns = [...heading, "Serviço 1", "Mês", "Equipe", "Prod", "Improd", "Expurgadas"];
     const item = (
       os: string,
       day: string,
@@ -716,6 +762,7 @@ describe("Revisitas VT", () => {
       city,
       code,
       "Centro",
+      "VISITA TECNICA - VIRTUA",
       "novembro 26",
       "VT",
       prod,
@@ -739,6 +786,7 @@ describe("Revisitas VT", () => {
     expect(classifiedByOs.get("1")).toMatchObject({ productive: false, improductive: true });
     expect(classifiedByOs.get("2")).toMatchObject({ productive: true, revisited: false });
     expect(classifiedByOs.get("3")).toMatchObject({
+      service: "VISITA TECNICA - VIRTUA",
       productive: true,
       revisited: true,
       returnOs: "8",

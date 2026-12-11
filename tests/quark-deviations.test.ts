@@ -1,6 +1,7 @@
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 import ExcelJS from "exceljs";
+import { strFromU8, strToU8, unzipSync, zipSync } from "fflate";
 import { describe, expect, it } from "vitest";
 import {
   buildQuarkDeviations,
@@ -156,6 +157,63 @@ describe("atividade bruta TOA", () => {
       expect.objectContaining({ work_date: date, first_minute: 608 }),
     ]);
   });
+
+  it.each([false, true])(
+    "lê o XLSX bruto do TOA com as abas na raiz (1904: %s)",
+    async (date1904) => {
+      const day = new Date(`${date}T00:00:00Z`);
+      const epoch = date1904 ? Date.UTC(1904, 0, 1) : Date.UTC(1899, 11, 30);
+      const book = new ExcelJS.Workbook();
+      book.properties.date1904 = date1904;
+      const sheet = book.addWorksheet("Atividades");
+      sheet.addRows([
+        headers,
+        ["João Técnico Completo", "Z1", day, "concluído", "", 606 / 1440, 608 / 1440, "", 13],
+        [
+          "João Técnico Completo",
+          "Z1",
+          (+day - epoch) / 86_400_000,
+          "concluído",
+          "",
+          "15:00",
+          "16:04",
+          "",
+          13,
+        ],
+      ]);
+      sheet.getCell("F2").numFmt = sheet.getCell("G2").numFmt = "hh:mm";
+
+      const parts = unzipSync(new Uint8Array(await book.xlsx.writeBuffer()));
+      const flatParts: Record<string, Uint8Array> = {};
+      for (const [path, part] of Object.entries(parts)) {
+        if (path.endsWith("/")) continue;
+        const flat = path.replace(/^xl\/(?:worksheets\/)?/, "");
+        flatParts[flat] =
+          path === "xl/workbook.xml" && !date1904
+            ? strToU8(strFromU8(part).replace(/<workbookPr\b[^>]*\/>/, ""))
+            : path === "xl/_rels/workbook.xml.rels"
+              ? strToU8(strFromU8(part).replace(/Target="worksheets\//g, 'Target="'))
+              : path === "[Content_Types].xml" || path === "_rels/.rels"
+                ? strToU8(
+                    strFromU8(part).replace(/(PartName="\/|Target=")xl\/(?:worksheets\/)?/g, "$1"),
+                  )
+                : part;
+      }
+      const file = new File([zipSync(flatParts)], "Atividades-NTL-DMV_08_12_26.xlsx");
+      const parsed = await parseQuarkToaFile(file);
+      expect(parsed).toMatchObject({ activityCount: 2, completedCount: 2, invalidRows: 0 });
+      expect(parsed.windows).toEqual([
+        {
+          work_date: date,
+          resource_key: "R:13",
+          technician_name: "João Técnico Completo",
+          login: "Z1",
+          first_minute: 608,
+          last_minute: 964,
+        },
+      ]);
+    },
+  );
 });
 
 describe("Desvios no Quark", () => {

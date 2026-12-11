@@ -27,5 +27,8 @@ menos primeira batida; fim = última batida menos última conclusão. O total é
 Quando mais de um bucket traz o mesmo técnico no mesmo dia, o painel combina os horários
 dos buckets selecionados sem contar o dia duas vezes.
 
+**Técnicos comparados** conta cada técnico uma vez no recorte filtrado, desde que tenha
+pelo menos um dia comparado. Os desvios acumulados continuam somando as comparações diárias.
+
 A importação guarda apenas identificação, bucket, data e dois horários; não copia
 endereços, atividades, arquivos do TOA nem marcações individuais de ponto.
