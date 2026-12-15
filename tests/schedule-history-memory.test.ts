@@ -176,7 +176,7 @@ describe("geração a partir da escala sincronizada", () => {
           expect(p.assignments[d]).toBe("Folga");
     }
   });
-  it("aprende cobertura não cadastrada a partir de dezembro manual da própria cidade", () => {
+  it("aprende a cobertura do feriado sem substituir a regra vigente dos domingos", () => {
     const s = source("fortaleza", "instalacao", "2026-12", 20),
       r = getScheduleGenerationRule(s.city, s.sector)!;
     for (const [index, date] of ["2026-12-06", "2026-12-13", "2026-12-20", "2026-12-27"].entries())
@@ -189,29 +189,27 @@ describe("geração a partir da escala sincronizada", () => {
       holidayDutyCount: 5,
     });
     const result = generateSchedulePreview(s, "2027-01");
-    expect(result.rule).toMatchObject({ sundayDutyCount: 3, holidayDutyCount: 5 });
-    expect(result.eventCoverage.every((e) => e.planned === (e.date === "2027-01-01" ? 5 : 3))).toBe(
-      true,
-    );
+    expect(result.rule).toMatchObject({ sundayDutyCount: 2, holidayDutyCount: 5 });
+    expect(result.eventCoverage.map((event) => event.planned)).toEqual([5, 2, 2, 2, 2, 6]);
   });
-  it("não inventa quantidade a partir de domingos contraditórios", () => {
-    const s = source("fortaleza", "instalacao", "2026-12", 12),
+  it("não inventa quantidade a partir de domingos contraditórios antes da regra vigente", () => {
+    const s = source("fortaleza", "instalacao", "2026-11", 12),
       r = getScheduleGenerationRule(s.city, s.sector)!;
-    s.payload.people[0]!.assignments["2026-12-06"] = "M. 1";
+    s.payload.people[0]!.assignments["2026-11-08"] = "M. 1";
     expect(learnMissingCoverage(s, r).rule.sundayDutyCount).toBeNull();
     expect(
-      generateSchedulePreview(s, "2027-01").blockingIssues.some((x) =>
+      generateSchedulePreview(s, "2026-12").blockingIssues.some((x) =>
         x.includes("não configurada"),
       ),
     ).toBe(true);
   });
-  it("leva a cobertura aprendida e aprovada para meses sem feriado na base", () => {
+  it("herda a cobertura de feriado sem restaurar um quantitativo antigo de domingo", () => {
     const s = source("fortaleza", "instalacao", "2027-02", 20);
     const p = generateSchedulePreview(s, "2027-03", {
       previousRule: { sundayDutyCount: 3, holidayDutyCount: 5 },
     });
-    expect(p.rule).toMatchObject({ sundayDutyCount: 3, holidayDutyCount: 5 });
-    expect(p.eventCoverage.every((e) => e.planned === 3)).toBe(true);
+    expect(p.rule).toMatchObject({ sundayDutyCount: 2, holidayDutyCount: 5 });
+    expect(p.eventCoverage.map((event) => event.planned)).toEqual([2, 2, 2, 6]);
   });
 });
 

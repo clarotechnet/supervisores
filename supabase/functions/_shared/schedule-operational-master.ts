@@ -55,19 +55,9 @@ const summaryNumber = (value: unknown) =>
 
 type ControlRosterOptions = {
   removedRosterNames?: readonly string[];
-  allowFutureRemoval?: boolean;
-  now?: Date;
+  allowRosterChanges?: boolean;
+  rosterBlockedReason?: string;
 };
-const localMonth = new Intl.DateTimeFormat("sv-SE", {
-  timeZone: "America/Sao_Paulo",
-  year: "numeric",
-  month: "2-digit",
-});
-
-export function isFutureControlMonth(month: string, now = new Date()): boolean {
-  const competence = month.slice(0, 7);
-  return /^\d{4}-(0[1-9]|1[0-2])$/.test(competence) && competence > localMonth.format(now);
-}
 
 /** Totais e critérios de CONT.SE não são colaboradores. Só aceita abaixo da
  * lista: contagens sem Nome/Função ou uma legenda isolada de código conhecido.
@@ -214,8 +204,7 @@ export function parseControlMonthTab(
     ...previous.people.filter((person) => !plannedNames.has(person.name)),
   ];
   const expectedNames = new Set(requiredPeople.map((person) => person.name));
-  const future = isFutureControlMonth(month, options.now);
-  const allowRemoval = options.allowFutureRemoval && future;
+  const allowRemoval = options.allowRosterChanges === true;
   if (!allowRemoval && rows.length < requiredPeople.length + 2)
     throw Error("Quantidade de colaboradores alterada na aba de Controle.");
   const summaryLayout = { ...planned, people: requiredPeople };
@@ -272,10 +261,11 @@ export function parseControlMonthTab(
         (firstNewLine ?? rows.length) +
         ": colaborador ausente ou renomeado: " +
         absent[0]!.name +
-        (future
-          ? ". Esta ação não remove pessoas. Use Atualizar via API para sincronizar a equipe."
-          : ". A API não remove pessoas de uma competência já iniciada."),
+        ". " + (options.rosterBlockedReason || "Esta ação não remove pessoas. Use Atualizar via API para sincronizar a equipe."),
     );
+  if (addedPeople.length && options.allowRosterChanges === false)
+    throw Error("Há novos colaboradores na aba de Controle. " +
+      (options.rosterBlockedReason || "Use Atualizar via API antes de editar ou publicar."));
   if (byName.size === 0 || byName.size > 500)
     throw Error("Quantidade de colaboradores inválida. A escala deve ter de 1 a 500 pessoas.");
   const people = [...requiredPeople.filter((person) => byName.has(person.name)), ...addedPeople];

@@ -5,6 +5,7 @@ export const mock = {
   authenticated: true,
   sheet: {} as Record<string, unknown>,
   rowsByTable: {} as Record<string, Record<string, unknown> | null>,
+  customLinksByMonth: null as Record<string, Record<string, unknown>> | null,
   access: null as Record<string, unknown> | null,
   auditError: null as { message: string } | null,
   mutationCalls: [] as Array<{ table: string; operation: string; values: unknown }>,
@@ -15,6 +16,7 @@ export const mock = {
   rpcError: null as null | { code: string; message: string },
   metadataAuditReady: false,
   rosterSyncReady: false,
+  namedMonthTitle: null as string | null,
   queryError: null as null | { code: string; message: string },
 };
 const userId = "00000000-0000-0000-0000-000000000001";
@@ -66,9 +68,11 @@ export function createClient(..._args: unknown[]): any {
                 ? { role: mock.role, status: mock.status }
                 : table === "schedule_control_access"
                   ? mock.access
-                  : Object.hasOwn(mock.rowsByTable, table)
-                    ? mock.rowsByTable[table]
-                    : mock.sheet,
+                  : table === "schedule_custom_front_links" && mock.customLinksByMonth
+                    ? (mock.customLinksByMonth[String(call.filters.schedule_month)] ?? null)
+                    : Object.hasOwn(mock.rowsByTable, table)
+                      ? mock.rowsByTable[table]
+                      : mock.sheet,
             error: table === "profiles" ? null : mock.queryError,
           }),
         range: (from: number, to: number) => {
@@ -83,6 +87,7 @@ export function createClient(..._args: unknown[]): any {
       mock.rpcCalls.push({ name, args });
       return Promise.resolve({
         data:
+          name === "schedule_estoque_publish" ||
           name === "schedule_operational_publish" ||
           name === "schedule_operational_publish_revision" ||
           name === "schedule_operational_publish_revision_with_exception"
@@ -91,7 +96,9 @@ export function createClient(..._args: unknown[]): any {
               ? mock.metadataAuditReady
               : name === "schedule_operational_roster_sync_ready"
                 ? mock.rosterSyncReady
-                : null,
+                : name === "schedule_month_display_title"
+                  ? mock.namedMonthTitle
+                  : null,
         error: mock.rpcError,
       });
     },

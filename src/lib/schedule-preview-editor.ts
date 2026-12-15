@@ -8,6 +8,13 @@ import { applyVacationContinuationPolicy } from "./schedule-preview-policy";
 import { fixedRestSummary, hasFixedRestDistribution } from "./schedule-fixed-rest";
 import { CONTROL_DECEMBER_REFERENCE_ID } from "./schedule-control-december-reference";
 import { controlFullName } from "./schedule-control-names";
+import { schedulePersonKey } from "./schedule-history-memory";
+import { fixedRestDeclaration } from "../../supabase/functions/_shared/schedule-fixed-rest-value";
+import {
+  fixedRestRequiresSaturday,
+  hasScheduleDutyLogin,
+  usesMossoroSaturdayCompensation,
+} from "../../supabase/functions/_shared/schedule-coverage-policy";
 import {
   inheritedSchedulePerson,
   isInheritedScheduleDate,
@@ -314,7 +321,7 @@ export function revalidateSchedulePreview(
   const isDuty = (code: string | undefined) =>
     rule.dutyCode === "PLANTÃO" ? plantao(code) : work(code);
   const dynamic =
-    /: (?:apenas \d+ descanso|\d+ dias de trabalho|mais de 6 dias consecutivos|cobertura de plantão|cobertura insuficiente|quantidade de plantonistas|faltam? .*plant|falta cobertura|o mês anterior já definiu|plantão herdado|pessoa excluída|intervalo de rodízio|turno de sábado|turno fixo|semana |dia .*sem código)|^(?:Nome de colaborador repetido|Login repetido|Há colaborador sem nome)/;
+    /: (?:apenas \d+ descanso|\d+ dias de trabalho|mais de 6 dias consecutivos|cobertura de plantão|cobertura insuficiente|quantidade de plantonistas|faltam? .*plant|falta cobertura|o mês anterior já definiu|plantão herdado|pessoa excluída|intervalo de rodízio|turno de sábado|turno fixo|semana |dia .*sem código|compensação de domingo no sábado)|^(?:Nome de colaborador repetido|Login repetido|Há colaborador sem nome)/;
   const issues = preview.blockingIssues.filter(
     (line) => !dynamic.test(line) && !line.startsWith("Distribuição de folgas fixas:"),
   );
@@ -345,12 +352,16 @@ export function revalidateSchedulePreview(
       issues.push(date + ": falta cobertura de supervisor COP.");
     if (assigned.filter((p) => adesao(p.jobTitle)).length < (rule.minimumAdesaoControllerDuty || 0))
       issues.push(date + ": falta cobertura de controlador de Adesão.");
-    for (const p of assigned)
-      if (isExcludedFromDuty(p.name, rule) || (rule.dutyRequiresLogin && !p.login?.trim()))
+    for (const p of assigned) {
+      if (sunday && rule.sundayDutyRequiresLogin && !hasScheduleDutyLogin(p.login))
+        issues.push(date + ": pessoa excluída do plantão de domingo por falta de login: " + p.name);
+      else if (isExcludedFromDuty(p.name, rule) || (rule.dutyRequiresLogin && !p.login?.trim()))
         issues.push(date + ": pessoa excluída de plantão: " + p.name);
+    }
   }
   const names = new Set<string>(),
     logins = new Set<string>();
+  const mossoro = usesMossoroSaturdayCompensation(rule.city, rule.sector);
   preview.payload.people.forEach((p, index) => {
     const name = normalize(p.name),
       login = normalize(p.login || "");
@@ -360,6 +371,10 @@ export function revalidateSchedulePreview(
     if (login && logins.has(login)) issues.push("Login repetido: " + login);
     if (login) logins.add(login);
     const all = { ...preview.outsideAssignments[index], ...p.assignments };
+    const fixed = mossoro
+      ? fixedRestDeclaration(p).day ??
+        preview.fixedRestEvidence?.find((evidence) => evidence.personKey === schedulePersonKey(p))?.day
+      : undefined;
     const shiftOverride = rule.personShiftOverrides?.[normalize(p.name)];
     let lastDuty = -1000;
     const events = preview.payload.dates.filter(event);
@@ -400,6 +415,8 @@ export function revalidateSchedulePreview(
       }
       const rest = codes.filter((code) => scheduleCodeKind(code) === "off").length,
         worked = codes.filter(work).length;
+      if (mossoro && fixedRestRequiresSaturday(fixed) && work(codes[0]) && work(codes[6]))
+        issues.push(p.name + ": compensação de domingo no sábado " + week[6] + " pendente.");
       if (rest < 2)
         issues.push(
           p.name + ": apenas " + rest + " descanso(s) na semana " + week[0] + " a " + week[6],

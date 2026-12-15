@@ -162,6 +162,21 @@ Deno.serve(async (request) => {
                 "Há funções alteradas no Sheets. A auditoria de funções precisa estar instalada antes de editar.",
             });
         }
+      } else {
+        // Não grave primeiro no Google se há entradas/saídas ainda não sincronizadas.
+        try {
+          parseOfficialMonthTab(
+            rows, sheet.planned_payload as Payload, sheet.current_payload as Payload,
+            schedule.schedule_month, schedule,
+            { removedRosterNames: sheet.removed_roster_names as string[] | undefined },
+          );
+        } catch (error) {
+          return json(409, {
+            error: error instanceof Error ? error.message : "Confira a aba oficial e atualize via API antes de editar.",
+            sheetWritten: false,
+            writeAttempted: false,
+          });
+        }
       }
       sources = [
         {
@@ -279,7 +294,9 @@ Deno.serve(async (request) => {
         ? parseControlMonthTab(rows, planned, previous, schedule.schedule_month, {
             removedRosterNames: linked.removed_roster_names as string[] | undefined,
           })
-        : parseOfficialMonthTab(rows, planned, previous, schedule.schedule_month);
+        : parseOfficialMonthTab(rows, planned, previous, schedule.schedule_month, schedule, {
+            removedRosterNames: linked.removed_roster_names as string[] | undefined,
+          });
       const { error: syncError } = await admin.rpc("schedule_operational_apply_sync", {
         p_sheet_id: linked.id,
         p_expected_updated_at: linked.updated_at,

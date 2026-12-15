@@ -1,4 +1,5 @@
 import { officialMonthValues } from "../../supabase/functions/_shared/schedule-google-source.ts";
+import { namedScheduleMonthTitle } from "../../supabase/functions/_shared/schedule-month-title.ts";
 // Run with Deno and tests/edge/import-map.json; no network permission is granted.
 import { mock } from "./supabase-mock.ts";
 import {
@@ -49,16 +50,21 @@ async function run(
     "GOOGLE_CLIENT_ID",
     "GOOGLE_CLIENT_SECRET",
     "GOOGLE_REFRESH_TOKEN",
+    "GOOGLE_SHEETS_RN_MAIN_ID",
+    "GOOGLE_SHEETS_CE_ID",
+    "GOOGLE_SHEETS_PE_ID",
   ];
   const previous = names.map((name) => Deno.env.get(name));
   names.forEach((name) => Deno.env.set(name, "test-fixture"));
+  for (const [suffix, workbook] of [["RN_MAIN", "book-rn"], ["CE", "book-ce"], ["PE", "book-pe"]])
+    Deno.env.set("GOOGLE_SHEETS_" + suffix + "_ID", workbook!);
   globalThis.fetch = ((url: string | URL | Request, options?: RequestInit) => {
     const address = String(url);
     googleCalls.push({ url: address, method: options?.method ?? "GET" });
     const control = mock.sheet["sector"] === "controle-operacional";
     const rows = control
       ? controlMonthValues(sourcePayload, String(mock.sheet["schedule_month"]))
-      : officialMonthValues(sourcePayload, "2026-12-01");
+      : officialMonthValues(sourcePayload, String(mock.sheet["schedule_month"]));
     rows[2]![control ? 2 : 3] = "FALTA";
     changeRows?.(rows);
     if (address === "https://oauth2.googleapis.com/token")
@@ -219,24 +225,24 @@ Deno.test(
   async () => {
     for (const ready of [false, true]) {
       reset();
-      mock.rosterSyncReady = ready;
+      const source = rosterFixture(`${new Date().getUTCFullYear() + 1}-01-01`);
+      if (!ready) mock.rpcError = { code: "PGRST202", message: "Missing transactional roster RPC" };
       const { response, body, googleCalls } = await run("sync", (rows) => {
         rows.push(["", "", 1], ["PLANTÃO"], ["NEW EMPLOYEE", "CONTROLADOR"]);
-      });
+      }, source);
       assert(response.status === (ready ? 200 : 409), "wrong migration gate");
       assert(
-        mock.rpcCalls[0]!.name === "schedule_operational_roster_sync_ready",
-        "missing audit readiness",
+        mock.rpcCalls[0]!.name === "schedule_operational_sync_month_roster",
+        "missing audited sync",
       );
       if (ready) {
         assert(body.addedPeople === 1 && body.changes === 2, "blank-days addition not reported");
-        const call = mock.rpcCalls[1]!;
-        assert(call.name === "schedule_operational_apply_sync", "inclusion not atomic");
-        assert((call.args["p_payload"] as Payload).people.length === 2, "new person omitted");
-        assert(mock.rpcCalls.length === 2 && mock.mutationCalls.length === 0, "extra writes");
+        const call = mock.rpcCalls[0]!;
+        assert((call.args["p_payload"] as Payload).people.length === 3, "new person omitted");
+        assert(mock.rpcCalls.length === 1 && mock.mutationCalls.length === 0, "extra writes");
       } else {
         assert(
-          body.code === "ROSTER_SYNC_MIGRATION_REQUIRED" && body.error.includes("20261030191159"),
+          body.code === "ROSTER_SYNC_MIGRATION_REQUIRED" && body.error.includes("schedule_roster_all_monthly_fronts.sql"),
           "migration instruction missing",
         );
         assert(
@@ -286,6 +292,76 @@ function rosterFixture(month: string): Payload {
   return source;
 }
 
+for (const [city, sector, workbook] of [
+  ["fortaleza", "instalacao", "book-ce"],
+  ["fortaleza", "manutencao", "book-ce"],
+  ["fortaleza", "desconexao", "book-ce"],
+  ["fortaleza", "supervisao", "book-ce"],
+  ["recife", "instalacao", "book-pe"],
+  ["recife", "desconexao", "book-pe"],
+  ["natal", "adesao-servico", "book-rn"],
+  ["natal", "vt", "book-rn"],
+  ["natal", "mdu", "book-rn"],
+  ["natal", "construcao", "book-rn"],
+  ["natal", "desconexao", "book-rn"],
+  ["mossoro", "mossoro", "book-rn"],
+] as const) {
+  Deno.test(`monthly ${city}/${sector}: sync replaces the roster and subsequent sync preserves it`, async () => {
+    reset();
+    const month = `${new Date().getUTCFullYear() + 1}-01-01`;
+    const source = rosterFixture(month);
+    // Both people have codes; the replacement may be added in a different row/order.
+    source.people[1]!.assignments[source.dates[0]!] = "M. 1";
+    Object.assign(mock.sheet, {
+      city, sector, spreadsheet_id: workbook, sheet_tab: namedScheduleMonthTitle(city, sector, month),
+    });
+    const replace = (rows: unknown[][]) => {
+      rows.splice(2, 1);
+      rows.push([], ["Z00002", "NOVO DA EQUIPE", "Técnico", "Folga"], ["", "Validação", "M. 1", 1]);
+    };
+    const read = await run("read", replace, source);
+    assert(read.response.status === 409 && mock.rpcCalls.length === 0, "read allowed a roster change");
+    const updated = await run("sync", replace, source);
+    assert(updated.response.status === 200 && updated.body.addedPeople === 1 && updated.body.removedPeople === 1,
+      "roster change not imported: " + JSON.stringify(updated.body));
+    assert(mock.rpcCalls.slice().length === 1 && mock.mutationCalls.length === 0, "not an atomic sync");
+    const call = mock.rpcCalls[0]!;
+    const result = call.args["p_payload"] as Payload;
+    assert(call.name === "schedule_operational_sync_month_roster", "not using the common roster RPC");
+    assert(JSON.stringify(call.args["p_removed_names"]) === '["PESSOA DESLIGADA"]', "wrong exit");
+    assert(result.people.map(p => p.name).join("/") === "PESSOA QUE FICA/NOVO DA EQUIPE", "incomplete team");
+    assert(result.people[1]?.login === "Z00002", "new employee inherited old login");
+    assert(updated.googleCalls.every(c => c.method === "GET" || c.url.includes("oauth2")), "Google modified");
+
+    mock.rpcCalls = [];
+    mock.sheet["current_payload"] = result;
+    mock.sheet["removed_roster_names"] = ["PESSOA DESLIGADA"];
+    const next = await run("sync", rows => { rows[2]![3] = "M. 1"; }, result);
+    assert(next.response.status === 200 && next.body.addedPeople === 0 && next.body.removedPeople === 0,
+      "second sync reintroduced the removed person: " + JSON.stringify(next.body));
+    assert(mock.rpcCalls[0]?.name === "schedule_operational_apply_sync", "roster was audited twice");
+  });
+}
+
+Deno.test("monthly roster sync will not accept an old month or the wrong workbook", async () => {
+  for (const [month, workbook, message] of [
+    ["2025-01-01", "book-ce", "encerrada"],
+    [`${new Date().getUTCFullYear() + 1}-01-01`, "wrong-source", "oficial vinculada"],
+  ]) {
+    reset();
+    const source = rosterFixture(month!);
+    Object.assign(mock.sheet, {
+      city: "fortaleza", sector: "instalacao", spreadsheet_id: workbook,
+      sheet_tab: namedScheduleMonthTitle("fortaleza", "instalacao", month!),
+    });
+    const { response, body } = await run("sync", rows => {
+      rows[2] = ["Z12345", "NOVO", "Técnico", "Folga"];
+    }, source);
+    assert(response.status === 409 && body.error.includes(message) && mock.rpcCalls.length === 0,
+      "protected roster changed: " + JSON.stringify(body));
+  }
+});
+
 Deno.test(
   "explicit future Control update replaces the roster atomically, without writing Google",
   async () => {
@@ -306,7 +382,7 @@ Deno.test(
     );
     assert(mock.rpcCalls.slice().length === 1, "expected one transactional RPC");
     const call = mock.rpcCalls[0]!;
-    assert(call.name === "schedule_operational_apply_roster_sync", "wrong RPC for removal");
+    assert(call.name === "schedule_operational_sync_month_roster", "wrong RPC for removal");
     assert(
       JSON.stringify(call.args["p_removed_names"]) === '["PESSOA DESLIGADA"]',
       "wrong removal",
@@ -340,7 +416,7 @@ Deno.test(
     mock.rpcError = { code: "PGRST202", message: "Missing future-roster RPC" };
     const { response, body } = await run("sync", replacement, source);
     assert(
-      response.status === 409 && body.code === "FUTURE_ROSTER_MIGRATION_REQUIRED",
+      response.status === 409 && body.code === "ROSTER_SYNC_MIGRATION_REQUIRED",
       "migration gate missing",
     );
     assert(
@@ -368,6 +444,16 @@ Deno.test("legacy or wrong workbook is blocked before reading Google", async () 
     result.response.status === 409 && result.googleCalls.length === 0 && mock.rpcCalls.length === 0,
     "wrong workbook accepted",
   );
+});
+Deno.test("Control can publish a monthly tab with the new display name", async () => {
+  reset();
+  mock.sheet["sheet_tab"] = "Dezembro 26 Controle";
+  const { response, body, googleCalls } = await run();
+  assert(response.status === 200 && body.published === true, JSON.stringify(body));
+  assert(googleCalls.some((call) => decodeURIComponent(call.url).includes("'Dezembro 26 Controle'")),
+    "publication used another sheet title");
+  assert(mock.rpcCalls.length === 1 && mock.rpcCalls[0]?.name === "schedule_operational_publish",
+    "unexpected write path");
 });
 Deno.test("wrong monthly tab is blocked", async () => {
   reset();
@@ -1063,6 +1149,7 @@ Deno.test(
 
 Deno.test("Control creation writes typed formulas only to the new monthly tab", async () => {
   reset();
+  mock.namedMonthTitle = "Dezembro 26 Controle";
   mock.queryError = null;
   mock.auditError = null;
   mock.rowsByTable["schedule_operational_sheets"] = null;
@@ -1136,7 +1223,8 @@ Deno.test("Control creation writes typed formulas only to the new monthly tab", 
       }),
     );
     const body = await response.json();
-    assert(response.status === 200 && body.existing === false, JSON.stringify(body));
+    assert(response.status === 200 && body.existing === false && body.tab === "Dezembro 26 Controle",
+      JSON.stringify(body));
     const content = requests.find(
       (item) => (item.updateCells as { rows?: unknown[] })?.rows?.length,
     );
@@ -1152,7 +1240,7 @@ Deno.test("Control creation writes typed formulas only to the new monthly tab", 
       (call) => call.table === "schedule_operational_sheets" && call.operation === "insert",
     );
     assert(
-      stored.length === 1 && !mock.rpcCalls.length,
+      stored.length === 1 && mock.rpcCalls.every((call) => call.name === "schedule_month_display_title"),
       "creation published or failed to save link",
     );
     const values = stored[0]!.values as { planned_payload: Payload; current_payload: Payload };
@@ -1175,6 +1263,7 @@ Deno.test("Control creation writes typed formulas only to the new monthly tab", 
     );
   } finally {
     globalThis.fetch = previousFetch;
+    mock.namedMonthTitle = null;
     env.forEach((key, index) =>
       previousEnv[index] === undefined
         ? Deno.env.delete(key)

@@ -12,6 +12,12 @@ import type { InheritedSchedulePerson } from "./schedule-continuity";
 import { fixedRestDeclaration } from "../../supabase/functions/_shared/schedule-fixed-rest-value";
 import { controlFullName } from "./schedule-control-names";
 import {
+  fixedRestRequiresSaturday,
+  hasScheduleDutyLogin,
+  usesFortalezaInstallationDutyCoverage,
+  usesMossoroSaturdayCompensation,
+} from "../../supabase/functions/_shared/schedule-coverage-policy";
+import {
   CONTROL_DECEMBER_REFERENCE_ID,
   controlDecemberReference,
 } from "./schedule-control-december-reference";
@@ -22,6 +28,10 @@ import {
   normalizeScheduleEmployeeName,
   type ScheduleGenerationRule,
 } from "./schedule-generator-rules";
+import {
+  ESTOQUE_FIRST_GENERATION_MONTH,
+  isEstoqueSchedule,
+} from "../../supabase/functions/_shared/schedule-custom-front";
 
 export interface ScheduleGeneratedPreview {
   payload: SchedulePayload;
@@ -335,6 +345,10 @@ export function generateSchedulePreview(
     throw new Error("Informe uma competência válida no formato AAAA-MM.");
   }
   const target = targetMonth.slice(0, 7);
+  const estoque = isEstoqueSchedule(source.city, source.sector);
+  if (estoque && target < ESTOQUE_FIRST_GENERATION_MONTH) {
+    throw Error("O padrão 5x2 do Estoque gera prévias a partir de janeiro/2027.");
+  }
   const inherited = {
     ...catalogRule,
     excludedFromDuty: options.previousRule?.excludedFromDuty ?? catalogRule.excludedFromDuty,
@@ -350,7 +364,10 @@ export function generateSchedulePreview(
     Number.isInteger(options.previousRule?.holidayDutyCount)
   )
     inherited.holidayDutyCount = options.previousRule!.holidayDutyCount!;
-  const learnedCoverage = learnMissingCoverage(source, inherited);
+  const coverageBase = usesFortalezaInstallationDutyCoverage(source.city, source.sector, target)
+    ? scheduleRuleForMonth(inherited, target)
+    : inherited;
+  const learnedCoverage = learnMissingCoverage(source, coverageBase);
   const rule = scheduleRuleForMonth(learnedCoverage.rule, target);
   const src = source.schedule_month.slice(0, 7);
   if (src !== getPreviousMonth(target)) {
@@ -509,7 +526,13 @@ export function generateSchedulePreview(
       continue;
     }
     if (quota === 0) {
-      eventCoverage.push({ date, planned: 0, assigned: 0 });
+      // No Estoque, não invente plantão nem esconda uma marcação herdada da aba oficial.
+      const assigned = estoque ? people.filter((p) => isWork(p.assignments[date])).length : 0;
+      if (assigned)
+        blockingIssues.push(
+          date + ": há trabalho herdado em dia sem plantão no Estoque. Confira a aba de origem.",
+        );
+      eventCoverage.push({ date, planned: 0, assigned });
       continue;
     }
     const absoluteIndex = sourceEvents.length + idx;
@@ -542,6 +565,7 @@ export function generateSchedulePreview(
         // Feriado não autoriza transferir silenciosamente a folga fixa.
         (weekday(date) === 0 || weekday(date) !== p.fixed) &&
         (!rule.dutyRequiresLogin || !!p.login?.trim()) &&
+        (!isSunday || !rule.sundayDutyRequiresLogin || hasScheduleDutyLogin(p.login)) &&
         !p.inheritedDays.has(date) &&
         !isExcludedFromDuty(p.name, rule) &&
         !p.assignments[date]?.startsWith("Férias") &&
@@ -667,20 +691,26 @@ export function generateSchedulePreview(
         continue;
       }
       const countRest = () => week.filter((day) => isOff(full[day])).length;
-      while (countRest() < 2) {
+      const saturday = week[6]!;
+      const saturdayCompensation =
+        usesMossoroSaturdayCompensation(rule.city, rule.sector) &&
+        fixedRestRequiresSaturday(person.fixed) &&
+        isWork(full[week[0]!]);
+      while (countRest() < 2 || (saturdayCompensation && isWork(full[saturday]))) {
         // Primeiro ajusta somente a competência a ser gerada, depois os
         // dias futuros provisórios. Nunca altera o histórico já importado.
         const candidates = week.filter(
           (day) =>
             day >= firstDate &&
+            (!saturdayCompensation || day === saturday) &&
             isWork(full[day]) &&
             !person.assignedDutyDays.has(day) &&
             !person.inheritedDays.has(day),
         );
         candidates.sort((a, b) => {
           const coverage = (day: string) => people.filter((p) => isWork(p.assignments[day])).length;
-          // Se o domingo virou PLANTÃO, primeiro considera segunda-feira
-          // ou o dia posterior mais próximo, DENTRO da mesma semana.
+          // Na regra geral, escolhe o dia posterior mais próximo do plantão
+          // dentro da semana. A regra de Mossoró já restringiu ao sábado.
           const dutyDates = [...person.assignedDutyDays].filter((day) => week.includes(day));
           const compensationRank = (day: string) =>
             dutyDates.length
@@ -708,6 +738,9 @@ export function generateSchedulePreview(
         else outsideAssignments[index]![chosen] = OFF;
       }
       const rest = countRest();
+      if (saturdayCompensation && isWork(full[saturday])) {
+        blockingIssues.push(person.name + ": compensação de domingo no sábado " + saturday + " pendente.");
+      }
       if (rest < 2) {
         blockingIssues.push(
           person.name + ": apenas " + rest + " descanso(s) na semana " + week[0] + " a " + week[6],

@@ -24,6 +24,18 @@ const normal = (s: string) =>
 // The November 6x1 import may contain the SAME legacy "login" for all
 // employees (e.g. 47). A name is unique and immutable within a given sheet.
 export const employeeKey = (p: Pick<Person, "name" | "login">) => "NOME:" + normal(p.name);
+
+const scheduleLocalMonth = new Intl.DateTimeFormat("sv-SE", {
+  timeZone: "America/Sao_Paulo",
+  year: "numeric",
+  month: "2-digit",
+});
+
+/** Competências já encerradas não podem perder ou ganhar integrantes por sincronização. */
+export function isOpenScheduleRosterMonth(month: string, now = new Date()): boolean {
+  const period = month.slice(0, 7);
+  return /^\d{4}-(0[1-9]|1[0-2])$/.test(period) && period >= scheduleLocalMonth.format(now);
+}
 export function operationalFromDraft(
   payload: Payload,
   calendarWeeks: string[][] = [],
@@ -72,6 +84,39 @@ export function operationalFromDraft(
     codes: [...new Set(people.flatMap((p) => Object.values(p.assignments)))].sort(),
   };
 }
+/** Leva ao Sheets somente a continuação da última semana, sem copiar o mês anterior
+ * nem reinterpretar logins já válidos (a Adesão admite logins compartilhados). */
+export function operationalWithTrailingWeek(
+  payload: Payload,
+  calendarWeeks: string[][],
+  outsideAssignments: Record<string, string>[],
+): Payload {
+  const last = payload.dates.at(-1);
+  const week = last && calendarWeeks.find((w) => w.length === 7 && w.includes(last));
+  if (!last || !week || outsideAssignments.length !== payload.people.length) return payload;
+  const following = week.slice(week.indexOf(last) + 1);
+  if (!following.length) return payload;
+  const time = Date.parse(last + "T12:00:00Z");
+  if (!Number.isFinite(time) || following.some((day, i) =>
+    day !== new Date(time + (i + 1) * 86_400_000).toISOString().slice(0, 10)
+  )) throw Error("A continuação da última semana é inválida. Gere uma nova prévia.");
+  if (outsideAssignments.some((row) => !row || following.some((date) =>
+    typeof row[date] !== "string" || !row[date]!.trim()
+  ))) throw Error("A última semana está incompleta. Revise a prévia e salve outra versão.");
+  const people = payload.people.map((person, i) => ({
+    ...person,
+    assignments: {
+      ...person.assignments,
+      ...Object.fromEntries(following.map((day) => [day, outsideAssignments[i]![day]!])),
+    },
+  }));
+  return {
+    dates: [...payload.dates, ...following],
+    people,
+    codes: [...new Set(people.flatMap((p) => Object.values(p.assignments)))].sort(),
+  };
+}
+
 const weekdayAbbr = ["DOM", "SEG", "TER", "QUA", "QUI", "SEX", "SAB"];
 export function displayDateHeader(date: string): string {
   return (

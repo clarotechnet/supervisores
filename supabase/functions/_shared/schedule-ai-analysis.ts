@@ -1,6 +1,13 @@
 /** Deterministic guardrails for an optional AI reviewer. No external services, no writes. */
 import type { Payload, Person } from "./schedule-operational.ts";
 import { fixedRestDeclaration } from "./schedule-fixed-rest-value.ts";
+import { fixedRestRequiresSaturday, hasScheduleDutyLogin } from "./schedule-coverage-policy.ts";
+
+// A prévia enviada à análise preserva só a elegibilidade, sem guardar o login em si.
+type AnalysisPerson = Person & { hasDutyLogin?: boolean };
+export type AnalysisPayload = Omit<Payload, "people"> & { people: AnalysisPerson[] };
+const eligibleDutyLogin = (person: AnalysisPerson) =>
+  person.hasDutyLogin ?? hasScheduleDutyLogin(person.login);
 export type Candidate = {
   key: string;
   name: string;
@@ -73,6 +80,7 @@ function keyOf(person: Person, index: number) {
 }
 export type AnalysisRule = {
   sundayDutyCount?: number | null;
+  sundayDutyRequiresLogin?: boolean;
   holidayDutyCount?: number | null;
   exactCoverage?: boolean;
   additionalHolidays?: string[];
@@ -86,6 +94,7 @@ export type AnalysisRule = {
   dutyCode?: string;
   analysisMonth?: string;
   allowRestCompensation?: boolean;
+  mossoroSaturdayCompensation?: boolean;
   fixedOffByName?: Record<string, number>;
   lockedDatesByName?: Record<string, string[]>;
 };
@@ -119,7 +128,7 @@ function consecutiveSafe(person: Person, changes: Record<string, string>) {
 }
 function candidates(
   date: string,
-  everyone: Person[],
+  everyone: AnalysisPerson[],
   affected: Person[],
   rule?: AnalysisRule,
   requiredRole = "",
@@ -140,6 +149,8 @@ function candidates(
       if (!["F", "FOLGA"].includes(norm(code)) || affected.includes(person)) return [];
       if (locked(person, date, rule))
         return reject("Dia herdado da escala anterior; ajuste somente na origem");
+      if (rule?.sundayDutyRequiresLogin && weekdays(date) === 0 && !eligibleDutyLogin(person))
+        return reject("Sem login para plantão de domingo");
       if (rule?.excludedFromDuty?.some((name) => norm(name) === norm(person.name)))
         return reject("Excluído(s) do rodízio");
       if (
@@ -188,13 +199,16 @@ function candidates(
       const rest = week.filter((d) => kind(person.assignments[d] || "") === "off").length;
       const worked = week.filter((d) => kind(person.assignments[d] || "") === "work").length;
       let compensation: Candidate["compensation"];
-      if (rest < 3 || worked >= 5) {
+      const saturday = rule?.mossoroSaturdayCompensation && weekdays(date) === 0 &&
+        fixedRestRequiresSaturday(fixed) ? week[6] : undefined;
+      if (rest < 3 || worked >= 5 || (saturday && kind(person.assignments[saturday] || "") === "work")) {
         if (!rule?.allowRestCompensation || rest < 2 || worked > 5)
           return reject("Sem margem de descanso para o plantão");
         const options = week
           .filter(
             (d) =>
               d !== date &&
+              (!saturday || d === saturday) &&
               !locked(person, d, rule) &&
               (!rule.analysisMonth || d.startsWith(rule.analysisMonth + "-")) &&
               !isEvent(d, rule) &&
@@ -258,8 +272,8 @@ function candidates(
   };
 }
 export function analyzeSchedule(
-  planned: Payload,
-  current: Payload,
+  planned: AnalysisPayload,
+  current: AnalysisPayload,
   rule?: AnalysisRule,
 ): ScheduleAnalysis {
   const dates = [...new Set(current.dates)].sort();
@@ -312,6 +326,23 @@ export function analyzeSchedule(
     });
     const plannedOnDuty = planned.people.filter((p) => onDuty(p.assignments[date] || ""));
     const currentOnDuty = current.people.filter((p) => onDuty(p.assignments[date] || ""));
+    if (rule?.sundayDutyRequiresLogin && weekdays(date) === 0) {
+      const withoutLogin = currentOnDuty.filter((person) => !eligibleDutyLogin(person));
+      if (withoutLogin.length) {
+        issues.push({
+          id: "role:" + date + ":login",
+          date,
+          kind: "role",
+          severity: "high",
+          title: "Plantão de domingo com técnico sem login",
+          detail:
+            "Somente técnicos com login podem fazer esse plantão: " +
+            withoutLogin.map((p) => p.name).join(", ") + ".",
+          affected: withoutLogin.map((person) => person.name),
+          candidates: [],
+        });
+      }
+    }
     const plannedCount = plannedOnDuty.length;
     const requestedQuota =
       rule?.dateDutyOverrides?.[date] ??
@@ -430,13 +461,18 @@ export function analyzeSchedule(
         continue;
       const off = week.filter((d) => kind(person.assignments[d] || "") === "off").length;
       const worked = week.filter((d) => kind(person.assignments[d] || "") === "work").length;
-      if (off < 2 || worked > 5) {
+      const fixed =
+        fixedRestDeclaration(person).day ?? rule?.fixedOffByName?.[norm(person.name)];
+      const saturday = rule?.mossoroSaturdayCompensation && fixedRestRequiresSaturday(fixed) &&
+        kind(person.assignments[week[0]!] || "") === "work" ? week[6] : undefined;
+      const needsSaturday = saturday && kind(person.assignments[saturday] || "") === "work";
+      if (off < 2 || worked > 5 || needsSaturday) {
         issues.push({
           id: "weekly:" + week[0] + ":" + keyOf(person, current.people.indexOf(person)),
           date: week[0]!,
           kind: "weekly",
           severity: "review",
-          title: "Semana 5x2 precisa de revisão",
+          title: needsSaturday ? "Compensação de domingo deve ser no sábado" : "Semana 5x2 precisa de revisão",
           detail:
             person.name +
             ": " +
@@ -456,7 +492,8 @@ export function analyzeSchedule(
               // Rest options are workdays that can be converted to the SECOND rest.
               // Never propose removing mandatory duty, AT, leave, absence, or the
               // already chosen first rest day.
-              if (locked(person, day, rule) || kind(code) !== "work" || norm(code) === "PLANTAO")
+              if ((saturday && day !== saturday) || locked(person, day, rule) ||
+                  kind(code) !== "work" || norm(code) === "PLANTAO")
                 return [];
               if (weekdays(day) === 0 || holiday.has(day.slice(5))) return [];
               const peopleAtWork = current.people.filter(

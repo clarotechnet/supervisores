@@ -1,13 +1,13 @@
 import { describe, it, expect } from "vitest";
 import {
   controlMonthValues,
-  isFutureControlMonth,
   parseControlMonthTab,
   controlMonthFormatting,
   readControlMonthSource,
 } from "../supabase/functions/_shared/schedule-operational-master";
 import {
   operationalValues,
+  isOpenScheduleRosterMonth,
   parseUpdatedSheet,
   type Payload,
 } from "../supabase/functions/_shared/schedule-operational";
@@ -294,14 +294,15 @@ describe("troca de equipe somente em competência futura do Controle", () => {
   }
 
   it("compara a competência em São Paulo, não a data de uma coluna nem o mês UTC", () => {
-    expect(isFutureControlMonth("2026-12-01", beforeDecember)).toBe(true);
-    expect(isFutureControlMonth("2026-11-01", beforeDecember)).toBe(false);
-    expect(isFutureControlMonth("2026-12-01", inDecember)).toBe(false);
-    expect(isFutureControlMonth("2027-01-01", inDecember)).toBe(true);
-    expect(isFutureControlMonth("2026-99", inDecember)).toBe(false);
+    expect(isOpenScheduleRosterMonth("2026-12-01", beforeDecember)).toBe(true);
+    expect(isOpenScheduleRosterMonth("2026-11-01", beforeDecember)).toBe(true);
+    expect(isOpenScheduleRosterMonth("2026-11-01", inDecember)).toBe(false);
+    expect(isOpenScheduleRosterMonth("2026-12-01", inDecember)).toBe(true);
+    expect(isOpenScheduleRosterMonth("2027-01-01", inDecember)).toBe(true);
+    expect(isOpenScheduleRosterMonth("2026-99", inDecember)).toBe(false);
   });
 
-  it("retira a pessoa só da escala futura e cria os novatos sem herdar identidade ou turnos", () => {
+  it("registra a saída só na escala selecionada e cria novatos sem herdar identidade ou turnos", () => {
     const rows = replacementRows();
     // A linha reaproveitada tem uma marcação própria e uma célula em branco.
     rows[5]![2] = "Folga";
@@ -309,8 +310,7 @@ describe("troca de equipe somente em competência futura do Controle", () => {
     const previous = structuredClone(reorderedPlan);
     previous.people[0]!.login = "LOGIN-ANTIGO";
     const result = parseControlMonthTab(rows, previous, previous, "2026-12", {
-      allowFutureRemoval: true,
-      now: beforeDecember,
+      allowRosterChanges: true,
     });
     expect(result.removedPeople).toEqual([previous.people[0]]);
     expect(result.addedPeople.map((person) => person.name)).toEqual(["NOVATO 2", "NOVATO 1"]);
@@ -324,7 +324,7 @@ describe("troca de equipe somente em competência futura do Controle", () => {
     expect(result.payload.people.some((person) => person.name === outgoing.name)).toBe(false);
     expect(previous.people[0]!.assignments["2026-12-02"]).toBe("Folga");
 
-    const persisted = { removedRosterNames: [outgoing.name], now: inDecember };
+    const persisted = { removedRosterNames: [outgoing.name] };
     const next = parseControlMonthTab(rows, previous, result.payload, "2026-12", persisted);
     expect(next.payload).toEqual(result.payload);
     expect(next.removedPeople).toEqual([]);
@@ -335,24 +335,22 @@ describe("troca de equipe somente em competência futura do Controle", () => {
     ).toEqual(result.payload);
   });
 
-  it("bloqueia a retirada em mês já iniciado e também em leitura sem sincronização explícita", () => {
+  it("bloqueia saídas de competência encerrada e leitura sem sincronização explícita", () => {
     const rows = replacementRows();
     expect(() =>
       parseControlMonthTab(rows, reorderedPlan, reorderedPlan, "2026-12", {
-        allowFutureRemoval: true,
-        now: inDecember,
+        allowRosterChanges: false,
+        rosterBlockedReason: "Competência encerrada.",
       }),
-    ).toThrow(outgoing.name);
+    ).toThrow("Competência encerrada");
     expect(() =>
-      parseControlMonthTab(rows, reorderedPlan, reorderedPlan, "2026-12", {
-        now: beforeDecember,
-      }),
+      parseControlMonthTab(rows, reorderedPlan, reorderedPlan, "2026-12"),
     ).toThrow(outgoing.name);
   });
 
   it("admite retirar sem substituto, mas não aceita apagar todos os nomes nem criar duplicata com espaço", () => {
     const rows = reorderedControlRows();
-    const options = { allowFutureRemoval: true, now: beforeDecember };
+    const options = { allowRosterChanges: true };
     expect(
       parseControlMonthTab(rows.slice(0, -1), reorderedPlan, reorderedPlan, "2026-12", options)
         .removedPeople,

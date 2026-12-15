@@ -168,11 +168,20 @@ Deno.test(
         openedTabs.push(decodeURIComponent(address));
         return Response.json({
           values: [
-            ["Mês-ano:", sourceMonth, "", "", ""],
-            ["Login", "Nome", "Função", "1", "2"],
-            ["FORA TOA", "Pessoa teste A", "", "M. 1", "Folga"],
-            ["FORA TOA", "Pessoa teste B", "Coordenador", "M. 2", "M. 1"],
-            ["", "Validação", "", 2, 1],
+            ["Mês-ano:", sourceMonth, "", "", "", 46388, 46389],
+            ["Login", "Nome", "Função", 30, 31, 46388, 46389, "Folga fixa"],
+            ["FORA TOA", "Pessoa teste A", "", "M. 1", "Folga", "Folga", "M. 1", "Quinta"],
+            [
+              "FORA TOA",
+              "Pessoa teste B",
+              "Coordenador",
+              "M. 1",
+              "M. 1",
+              "Folga",
+              "Folga",
+              "Sábado",
+            ],
+            ["", "Validação", "", 2, 1, 0, 1],
           ],
         });
       }
@@ -253,6 +262,12 @@ Deno.test(
       assert(
         payload.people.length === 2 && payload.people.every((person) => !person.login),
         "sem login uniu cadastros",
+      );
+      assert(
+        payload.dates.join(",") === "2026-12-30,2026-12-31,2027-01-01,2027-01-02" &&
+          payload.people[1]?.fixedRest === "Sábado" &&
+          payload.people[1]?.assignments["2027-01-02"] === "Folga",
+        "perdeu a extensão de janeiro ou a folga fixa da aba vinculada",
       );
       assert(openedTabs.length === 1 && openedTabs[0]?.includes(title), "leu mais de uma aba");
       sourceMonth = "01/01/2027";

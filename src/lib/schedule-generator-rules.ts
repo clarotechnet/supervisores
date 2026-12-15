@@ -4,6 +4,7 @@ import {
   NATAL_ADESAO_COVERAGE,
   scheduleCoveragePolicy,
 } from "../../supabase/functions/_shared/schedule-coverage-policy";
+import { ESTOQUE_CITY_LABELS } from "../../supabase/functions/_shared/schedule-custom-front";
 
 /**
  * Políticas operacionais informadas pela gestão.
@@ -28,6 +29,7 @@ export type ScheduleGenerationRule = {
   fixedOffStrategy?: "balanced" | "login-duty-eligible";
   fixedOffSaturdayShare?: number;
   dutyRequiresLogin?: boolean;
+  sundayDutyRequiresLogin?: boolean;
   lastSundayDutyCount?: number;
   dutyCode?: "M. 1" | "T. 1" | "PLANTÃO";
   minimumSupervisorDuty?: number;
@@ -47,6 +49,23 @@ const excludedAdesaoNatal = [
   "THIAGO HENRIQUE SILVA",
   "UILDSON OLIVEIRA BARROS",
 ] as const;
+
+const estoqueRules = Object.entries(ESTOQUE_CITY_LABELS).map(
+  ([city, label]): ScheduleGenerationRule => ({
+    city,
+    sector: "estoque",
+    label: label + " · Estoque",
+    fixedOffWeekdays: [1, 2, 3, 4, 5, 6],
+    sundayDutyCount: 0,
+    holidayDutyCount: 0,
+    exactCoverage: true,
+    saturdayShift: "M. 1",
+    defaultShift: "M. 1",
+    minimumIntermediateDuties: 0,
+    excludedFromDuty: [],
+    notes: "Estoque: domingo e feriado sem plantão, mais a folga fixa individual da base da cidade.",
+  }),
+);
 
 export const scheduleGenerationRules: readonly ScheduleGenerationRule[] = [
   {
@@ -121,6 +140,7 @@ export const scheduleGenerationRules: readonly ScheduleGenerationRule[] = [
     minimumIntermediateDuties: 0,
     excludedFromDuty: [],
   },
+  ...estoqueRules,
   {
     city: "mossoro",
     sector: "mossoro",
@@ -146,7 +166,7 @@ export const scheduleGenerationRules: readonly ScheduleGenerationRule[] = [
     defaultShift: "M. 1",
     minimumIntermediateDuties: 0,
     excludedFromDuty: [],
-    notes: "Cobertura diferente do RN, mas ainda não informada: não estimar nem publicar plantões.",
+    notes: "A partir de janeiro/2027: 2 por domingo e 6 no último domingo, somente com login. Feriados seguem a referência.",
   },
   {
     city: "fortaleza",
