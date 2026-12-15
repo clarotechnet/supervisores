@@ -1,13 +1,16 @@
-import type { Payload } from "./schedule-operational.ts";
-import type { analyzeSchedule } from "./schedule-ai-analysis.ts";
+import type { AnalysisPayload, analyzeSchedule } from "./schedule-ai-analysis.ts";
+import {
+  hasScheduleDutyLogin,
+  usesFortalezaInstallationDutyCoverage,
+} from "./schedule-coverage-policy.ts";
 
 export type AnalysisRule = NonNullable<Parameters<typeof analyzeSchedule>[2]>;
 export type PreviewAnalysisInput = {
   city: string;
   sector: string;
   month: string;
-  planned: Payload;
-  current: Payload;
+  planned: AnalysisPayload;
+  current: AnalysisPayload;
   rule: AnalysisRule;
 };
 export class InvalidPreviewInput extends Error {}
@@ -26,7 +29,7 @@ const date = (value: unknown): value is string =>
   Number.isFinite(Date.parse(value + "T12:00:00Z")) &&
   new Date(value + "T12:00:00Z").toISOString().slice(0, 10) === value;
 
-function payload(value: unknown, month: string): Payload {
+function payload(value: unknown, month: string, checkDutyLogin: boolean): AnalysisPayload {
   const row = record(value);
   if (
     !Array.isArray(row["dates"]) ||
@@ -70,6 +73,7 @@ function payload(value: unknown, month: string): Payload {
     return {
       name: p["name"],
       jobTitle: p["jobTitle"],
+      ...(checkDutyLogin ? { hasDutyLogin: hasScheduleDutyLogin(p["login"] as string | undefined) } : {}),
       ...(p["fixedRest"] !== undefined ? { fixedRest: p["fixedRest"] as string } : {}),
       assignments: Object.fromEntries(dates.map((day) => [day, String(codes[day] || "")])),
     };
@@ -190,12 +194,15 @@ export function validatePreviewAnalysisInput(value: unknown): PreviewAnalysisInp
     row["month"] === "2026-12"
   )
     rule.transitionStart = "2026-12-06";
+  const checkDutyLogin = usesFortalezaInstallationDutyCoverage(
+    row["city"], row["sector"], row["month"],
+  );
   return {
     city: row["city"],
     sector: row["sector"],
     month: row["month"],
     rule,
-    planned: payload(row["planned"], row["month"]),
-    current: payload(row["current"], row["month"]),
+    planned: payload(row["planned"], row["month"], checkDutyLogin),
+    current: payload(row["current"], row["month"], checkDutyLogin),
   };
 }

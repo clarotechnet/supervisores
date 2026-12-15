@@ -2,6 +2,35 @@
 // HTTP endpoint: only an exact tab ID from a native Google spreadsheet URL.
 export const CUSTOM_SCHEDULE_SOURCE = "Google Sheets · Frente cadastrada";
 
+// Estoque continua como frente cadastrada, mesmo quando a aba é criada pelo gerador.
+export const ESTOQUE_FIRST_GENERATION_MONTH = "2027-01";
+export const ESTOQUE_CITY_LABELS = {
+  natal: "Natal",
+  mossoro: "Mossoró",
+  fortaleza: "Fortaleza",
+  recife: "Recife",
+} as const;
+
+export function isEstoqueSchedule(
+  city: string,
+  sector: string,
+): city is keyof typeof ESTOQUE_CITY_LABELS {
+  return sector === "estoque" && Object.hasOwn(ESTOQUE_CITY_LABELS, city);
+}
+
+const tabWords = (title: string) =>
+  title.normalize("NFD").replace(/\p{M}/gu, "").toLowerCase().split(/[^a-z0-9]+/);
+
+export const isEstoqueTabTitle = (title: string) => tabWords(title).includes("estoque");
+
+export function estoqueTabMatchesCity(title: string, city: string) {
+  const words = tabWords(title);
+  const named = Object.keys(ESTOQUE_CITY_LABELS).filter((key) => words.includes(key));
+  // Natal e Mossoró compartilham o arquivo RN. Uma aba sem cidade no título
+  // ainda pode ser vinculada pelo gid, mas uma de outra cidade não é um modelo.
+  return named.length === 0 || (named.length === 1 && named[0] === city);
+}
+
 export const RESERVED_SCHEDULE_FRONTS = new Set([
   "adesao-servico",
   "mdu",
@@ -80,6 +109,8 @@ export function scheduleCustomLink(
 
 export function scheduleCustomOptions(fronts: readonly ScheduleCustomFront[], city: string) {
   return fronts
-    .filter((front) => front.links.some((link) => link.city === city))
+    .filter(
+      (front) => isEstoqueSchedule(city, front.sector) || front.links.some((link) => link.city === city),
+    )
     .map(({ sector, label }) => ({ value: sector, label }));
 }

@@ -87,7 +87,7 @@ export async function fetchOperationalChanges(sheetId: string): Promise<Operatio
 }
 
 async function invoke(
-  action: "create" | "sync" | "publish" | "delete" | "inspect_delete" | "read" | "review_publish",
+  action: "create" | "sync" | "publish" | "publish_estoque" | "delete" | "inspect_delete" | "read" | "review_publish",
   props: {
     draftId?: string;
     sheetId?: string;
@@ -123,7 +123,7 @@ async function invoke(
     review?: PublicationReview;
     deleted?: boolean;
     officialId?: string;
-    sheetId: string;
+    sheetId?: string;
     url?: string;
     tab?: string;
     changes?: number;
@@ -142,6 +142,7 @@ async function invoke(
   };
 }
 export const createOperationalSheet = (draftId: string) => invoke("create", { draftId });
+export const publishEstoqueSchedule = (draftId: string) => invoke("publish_estoque", { draftId });
 export const syncOperationalSheet = (sheetId: string) => invoke("sync", { sheetId });
 export async function readOperationalSheet(sheetId: string) {
   const result = await invoke("read", { sheetId });

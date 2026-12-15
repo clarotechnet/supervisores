@@ -37,6 +37,7 @@ import { fetchScheduleUpload } from "@/services/schedules";
 import {
   createOperationalSheet,
   listOperationalSheets,
+  publishEstoqueSchedule,
   publishOperationalSheet,
   reviewOperationalPublication,
   type PublicationReview,
@@ -47,6 +48,7 @@ import {
 } from "@/services/schedule-operational";
 import { isInitialControlDecember, type ScheduleGeneratedPreview } from "@/lib/schedule-generator";
 import { getScheduleGenerationRule } from "@/lib/schedule-generator-rules";
+import { ESTOQUE_FIRST_GENERATION_MONTH, isEstoqueSchedule } from "@/lib/schedule-custom-front";
 import { downloadScheduleReport } from "@/lib/schedule-report";
 import { scheduleCodeKind } from "@/lib/schedule-import";
 import { isInheritedScheduleDate } from "@/lib/schedule-continuity";
@@ -75,6 +77,8 @@ interface ScheduleGeneratorDialogProps {
   userId: string;
   isAdmin: boolean;
   onPublished: () => Promise<void>;
+  customSheetUrl?: string | null;
+  onCustomSheetLinked?: () => void;
 }
 function previousMonth(value: string) {
   const [year, month] = value.slice(0, 7).split("-").map(Number);
@@ -95,6 +99,8 @@ export function ScheduleGeneratorDialog({
   userId,
   isAdmin,
   onPublished,
+  customSheetUrl,
+  onCustomSheetLinked,
 }: ScheduleGeneratorDialogProps) {
   const month = targetMonth.slice(0, 7);
   const [source, setSource] = useState<ScheduleGenerationSource | null>(null);
@@ -135,6 +141,10 @@ export function ScheduleGeneratorDialog({
     canTakeDuty: true,
   });
   const rule = getScheduleGenerationRule(city, sector);
+  const estoque = isEstoqueSchedule(city, sector);
+  const canGenerateMonth = !estoque || month >= ESTOQUE_FIRST_GENERATION_MONTH;
+  const currentSheetUrl = sheetLink || (estoque ? customSheetUrl : null);
+  const canPublishLinkedStock = estoque && canGenerateMonth && Boolean(currentSheetUrl);
   const [officialEditOpen, setOfficialEditOpen] = useState(false);
   const [officialSchedule, setOfficialSchedule] = useState<ScheduleUpload | null>(null);
   const selectedDraft = drafts.find((draft) => draft.revision === savedRevision);
@@ -196,7 +206,7 @@ export function ScheduleGeneratorDialog({
     let active = true;
     setSource(null);
     setSourceError("");
-    if (!open || !city || !sector || !month) {
+    if (!open || !city || !sector || !month || !canGenerateMonth) {
       setLoadingSource(false);
       return;
     }
@@ -206,7 +216,11 @@ export function ScheduleGeneratorDialog({
       .then((row) => {
         if (!active) return;
         if (!row)
-          setSourceError("Não existe escala anterior importada ou operacional para essa frente.");
+          setSourceError(
+            estoque
+              ? `Sem escala do Estoque em ${base.slice(5)}/${base.slice(0, 4)} para esta cidade. Vincule a aba desse mês e use Atualizar via API antes de gerar.`
+              : "Não existe escala anterior importada ou operacional para essa frente.",
+          );
         setSource(row);
       })
       .catch((error: unknown) => {
@@ -219,7 +233,7 @@ export function ScheduleGeneratorDialog({
     return () => {
       active = false;
     };
-  }, [open, city, sector, month, sourceSummaryId]);
+  }, [open, city, sector, month, sourceSummaryId, canGenerateMonth, estoque]);
 
   useEffect(() => {
     if (!open || !city || !sector || !month) {
@@ -244,8 +258,10 @@ export function ScheduleGeneratorDialog({
   }, [open, city, sector, month]);
 
   useEffect(() => {
-    if (!open || !city || !sector || !month) {
+    if (!open || !city || !sector || !month || estoque) {
       setLinkedSheets([]);
+      setLoadingSheets(false);
+      setSheetLoadError("");
       return;
     }
     let active = true;
@@ -265,13 +281,13 @@ export function ScheduleGeneratorDialog({
     return () => {
       active = false;
     };
-  }, [open, city, sector, month]);
+  }, [open, city, sector, month, estoque]);
   async function finishPublication(
     draft: GenerationDraft,
     linked: OperationalSheet,
     exception?: PublicationExceptionInput,
   ) {
-    if (!isAdmin || draft.status !== "draft") return;
+    if (estoque || !isAdmin || draft.status !== "draft") return;
     setPublishingId(draft.id);
     try {
       const result = await publishOperationalSheet(linked.id, draft.id, exception);
@@ -297,7 +313,40 @@ export function ScheduleGeneratorDialog({
     }
   }
   async function approveOfficial(draft: GenerationDraft) {
-    if (!isAdmin || publicationBusy || draft.status !== "draft") return;
+    if (
+      !isAdmin || publicationBusy || draft.status !== "draft" ||
+      draft.city !== city || draft.sector !== sector || draft.schedule_month.slice(0, 7) !== month
+    ) return;
+    if (estoque) {
+      if (!canPublishLinkedStock) {
+        toast.error("Crie ou vincule a aba do mês antes de publicar.");
+        return;
+      }
+      if (draftHasPublicationBlockers(draft)) {
+        toast.error("Revise as pendências e salve uma nova versão antes de publicar.");
+        return;
+      }
+      if (
+        !window.confirm(
+          "Aprovar e publicar a versão " +
+            draft.revision +
+            "? O sistema vai conferir as marcações da aba vinculada antes de publicar no painel.",
+        )
+      ) return;
+      setPublishingId(draft.id);
+      try {
+        const result = await publishEstoqueSchedule(draft.id);
+        if (!result.published) throw Error("O servidor não confirmou a publicação.");
+        await onPublished();
+        toast.success("Versão " + draft.revision + " aprovada e publicada no painel.");
+        onOpenChange(false);
+      } catch (error) {
+        toast.error(error instanceof Error ? error.message : "Não foi possível publicar o Estoque.");
+      } finally {
+        setPublishingId(null);
+      }
+      return;
+    }
     const linked = publicationSheetForDraft(draft, linkedSheets);
     if (!linked) {
       toast.error("Primeiro crie a aba mensal e vincule esta versão ao Google Sheets.");
@@ -438,7 +487,7 @@ export function ScheduleGeneratorDialog({
   }
 
   async function generate() {
-    if (!source || !month || generating) return;
+    if (!source || !month || !canGenerateMonth || generating) return;
     if (
       preview &&
       !window.confirm(
@@ -494,7 +543,9 @@ export function ScheduleGeneratorDialog({
         toast.success(
           result.generationDecision?.mode === "ai"
             ? "Prévia montada com seleção de plantões pela IA. Confira antes de publicar."
-            : "Prévia montada pelas regras. Confira antes de publicar.",
+            : estoque
+              ? "Prévia do Estoque montada com as folgas fixas. Confira antes de salvar."
+              : "Prévia montada pelas regras. Confira antes de publicar.",
         );
     } catch (error) {
       if (run === generationRun.current)
@@ -605,6 +656,7 @@ export function ScheduleGeneratorDialog({
       );
   }
   async function createSheet() {
+    if (estoque && (!isAdmin || !canGenerateMonth || currentSheetUrl)) return;
     const draft = drafts.find((item) => item.revision === savedRevision);
     if (!draft) {
       toast.error("Salve ou selecione uma versão antes de criar o Google Sheets.");
@@ -615,8 +667,15 @@ export function ScheduleGeneratorDialog({
       const result = await createOperationalSheet(draft.id);
       if (!result.url) throw new Error("O servidor não informou o link da planilha.");
       setSheetLink(result.url);
-      setLinkedSheets(await listOperationalSheets(city, sector, month));
+      if (estoque) onCustomSheetLinked?.();
+      else setLinkedSheets(await listOperationalSheets(city, sector, month));
       if (result.warning) toast.warning(result.warning);
+      else if (estoque)
+        toast.success(
+          result.existing
+            ? "O Estoque já tem uma aba vinculada para este mês. Nada foi substituído."
+            : "Aba criada e vinculada. Confira a versão e clique em Aprovar e publicar.",
+        );
       else
         toast.success(
           result.existing
@@ -674,13 +733,16 @@ export function ScheduleGeneratorDialog({
               <Sparkles className="size-5" /> Gerador de escala · prévia 5x2
             </DialogTitle>
             <DialogDescription>
-              {firstControl5x2
+              {estoque
+                ? "Estoque: usa a escala sincronizada do mês anterior desta cidade. Mantém domingo e feriado de folga, a folga fixa de cada pessoa e M. 1 no sábado trabalhado."
+                : firstControl5x2
                 ? "Dezembro/2026 é a primeira escala 5x2 do Controle: utiliza diretamente o Excel de referência, sem inferir folgas de novembro (6x1)."
                 : firstRn5x2
                   ? "Dezembro/2026 utiliza o modelo 5x2 fornecido pela gestão para esta frente. Revise os códigos antes de aprovar."
                   : "Usa a competência anterior, preferindo a escala oficial sincronizada."}{" "}
-              A revisão automática e o Assistente IA acompanham suas edições nesta tela. Salvar
-              versões e publicar continuam ações separadas.
+              {estoque
+                ? "Após salvar e vincular a aba do mês, um administrador pode aprovar e publicar a versão. Edições posteriores no Sheets entram pelo botão Atualizar via API."
+                : "A revisão automática e o Assistente IA acompanham suas edições nesta tela. Salvar versões e publicar continuam ações separadas."}
             </DialogDescription>
           </DialogHeader>
           {loadingSource ? (
@@ -708,7 +770,9 @@ export function ScheduleGeneratorDialog({
                 </div>
               ) : (
                 <p className="rounded-lg border border-dashed p-4 text-sm">
-                  {sourceError || `Sem escala-base em ${previousMonth(month)}.`} Você ainda pode
+                  {!canGenerateMonth
+                    ? "Selecione janeiro/2027 ou um mês posterior no painel. Dezembro fica como base."
+                    : sourceError || `Sem escala-base em ${previousMonth(month)}.`} Você ainda pode
                   abrir rascunhos existentes abaixo.
                 </p>
               )}
@@ -719,7 +783,7 @@ export function ScheduleGeneratorDialog({
                 </div>
                 <Button
                   onClick={generate}
-                  disabled={!month || !source || loadingSource || generating}
+                  disabled={!month || !source || !canGenerateMonth || loadingSource || generating}
                 >
                   {generating ? (
                     <Loader2 className="size-4 animate-spin" />
@@ -730,7 +794,9 @@ export function ScheduleGeneratorDialog({
                     ? "Montando prévia..."
                     : initial5x2
                       ? "Carregar modelo inicial 5x2"
-                      : "Gerar escala com IA"}
+                      : estoque
+                        ? "Gerar prévia 5x2"
+                        : "Gerar escala com IA"}
                 </Button>
                 <Button type="button" variant="outline" onClick={() => setSavedAssistantOpen(true)}>
                   <Sparkles className="size-4" /> Analisar escala salva
@@ -777,22 +843,32 @@ export function ScheduleGeneratorDialog({
                           <PublicationReceipt draft={draft} />
                         </div>
                         <div className="flex items-center gap-2">
-                          <Button variant="outline" size="sm" onClick={() => void openDraft(draft)}>
-                            {draft.status === "approved"
-                              ? "Editar escala oficial"
-                              : "Abrir rascunho"}
-                          </Button>
-                          {isAdmin && draft.status === "draft" && (
+                          {estoque && draft.status === "approved" && currentSheetUrl ? (
+                            <Button variant="outline" size="sm" asChild>
+                              <a href={currentSheetUrl} target="_blank" rel="noopener noreferrer">
+                                Abrir aba oficial
+                              </a>
+                            </Button>
+                          ) : (
+                            <Button variant="outline" size="sm" onClick={() => void openDraft(draft)}>
+                              {draft.status === "approved" ? "Editar escala oficial" : "Abrir rascunho"}
+                            </Button>
+                          )}
+                          {isAdmin && draft.status === "draft" && (!estoque || canPublishLinkedStock) && (
                             <Button
                               type="button"
                               size="sm"
                               disabled={
                                 publicationBusy ||
                                 loadingSheets ||
-                                !publicationSheetForDraft(draft, linkedSheets)
+                                (estoque
+                                  ? draftHasPublicationBlockers(draft)
+                                  : !publicationSheetForDraft(draft, linkedSheets))
                               }
                               title={
-                                draftHasPublicationBlockers(draft)
+                                estoque
+                                  ? "Confira a versão e a aba vinculada antes de publicar."
+                                  : draftHasPublicationBlockers(draft)
                                   ? "Revisar pendências e informar justificativa antes de publicar com ressalva."
                                   : publicationSheetForDraft(draft, linkedSheets)
                                     ? "Validar o Sheets e publicar esta versão após sua confirmação."
@@ -803,7 +879,7 @@ export function ScheduleGeneratorDialog({
                               {publishingId === draft.id && (
                                 <Loader2 className="size-3.5 animate-spin" />
                               )}
-                              {draftHasPublicationBlockers(draft)
+                              {!estoque && draftHasPublicationBlockers(draft)
                                 ? "Publicar com ressalva"
                                 : "Aprovar e publicar"}
                             </Button>
@@ -838,15 +914,18 @@ export function ScheduleGeneratorDialog({
                   Versão {savedRevision} selecionada.{" "}
                   {drafts.find((d) => d.revision === savedRevision)?.status === "approved"
                     ? "Esta é uma versão oficial publicada."
-                    : selectedSheet
+                    : canPublishLinkedStock
+                      ? "A aba está vinculada. Clique em Aprovar e publicar para conferir e publicar esta versão."
+                      : selectedSheet
                       ? "A aba mensal já existe. Clique em Aprovar e publicar para oficializar esta versão usando o conteúdo atual do Sheets."
                       : "Crie a aba mensal e depois clique em Aprovar e publicar."}
                 </p>
               )}
               {generating && (
                 <p className="text-sm text-muted-foreground" role="status">
-                  Lendo a escala sincronizada, preservando as folgas e selecionando os
-                  plantonistas...
+                  {estoque
+                    ? "Montando a prévia com as folgas fixas da escala sincronizada..."
+                    : "Lendo a escala sincronizada, preservando as folgas e selecionando os plantonistas..."}
                 </p>
               )}
               {preview?.generationDecision && (
@@ -864,8 +943,9 @@ export function ScheduleGeneratorDialog({
                   </p>
                   {preview.fixedRestPolicy === "preserve-history" && (
                     <p className="mt-1 text-xs">
-                      Folgas fixas preservadas da escala anterior. Confira as pendências antes de
-                      salvar e publicar.
+                      {estoque
+                        ? "Folgas fixas preservadas da escala anterior. Confira as pendências antes de salvar."
+                        : "Folgas fixas preservadas da escala anterior. Confira as pendências antes de salvar e publicar."}
                     </p>
                   )}
                 </section>
@@ -1288,9 +1368,9 @@ export function ScheduleGeneratorDialog({
               )}
             </div>
           )}
-          {isAdmin && sheetLink && (
+          {isAdmin && currentSheetUrl && (
             <a
-              href={sheetLink}
+              href={currentSheetUrl}
               target="_blank"
               rel="noopener noreferrer"
               className="text-sm font-semibold text-primary underline"
@@ -1299,24 +1379,28 @@ export function ScheduleGeneratorDialog({
             </a>
           )}
           <DialogFooter>
-            {selectedDraft?.status === "draft" && !selectedSheet && (
-              <Button
-                onClick={() => void createSheet()}
-                disabled={publicationBusy || loadingDrafts || loadingSheets || !!sheetLoadError}
-              >
-                {creatingSheet && <Loader2 className="size-4 animate-spin" />}
-                {city === "natal" && sector === "controle-operacional"
-                  ? "Criar aba do mês no Sheets Controle"
-                  : "Criar aba do mês no Sheets oficial"}
-              </Button>
-            )}
-            {isAdmin && selectedDraft?.status === "draft" && (
+            {selectedDraft?.status === "draft" &&
+              (estoque ? isAdmin && canGenerateMonth && !currentSheetUrl : !selectedSheet) && (
+                <Button
+                  onClick={() => void createSheet()}
+                  disabled={publicationBusy || loadingDrafts || loadingSheets || !!sheetLoadError}
+                >
+                  {creatingSheet && <Loader2 className="size-4 animate-spin" />}
+                  {city === "natal" && sector === "controle-operacional"
+                    ? "Criar aba do mês no Sheets Controle"
+                    : "Criar aba do mês no Sheets oficial"}
+                </Button>
+              )}
+            {isAdmin && selectedDraft?.status === "draft" && (!estoque || canPublishLinkedStock) && (
               <Button
                 onClick={() => void approveOfficial(selectedDraft)}
-                disabled={publicationBusy || loadingSheets || !selectedSheet}
+                disabled={
+                  publicationBusy || loadingSheets ||
+                  (estoque ? draftHasPublicationBlockers(selectedDraft) : !selectedSheet)
+                }
               >
                 {publishingId === selectedDraft.id && <Loader2 className="size-4 animate-spin" />}
-                {draftHasPublicationBlockers(selectedDraft)
+                {!estoque && draftHasPublicationBlockers(selectedDraft)
                   ? "Publicar com ressalva"
                   : "Aprovar e publicar"}{" "}
                 versão {selectedDraft.revision}

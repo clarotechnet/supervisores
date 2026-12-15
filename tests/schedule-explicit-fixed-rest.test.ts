@@ -57,11 +57,15 @@ describe("coluna explícita Folga fixa", () => {
     });
     for (const [city, front] of [
       ["natal", "vt"],
-      ["mossoro", "mossoro"],
       ["recife", "instalacao"],
       ["natal", "controle-operacional"],
     ])
       expect(scheduleCoveragePolicy(old, city!, front!, "2026-12")).toBe(old);
+    expect(scheduleCoveragePolicy(old, "mossoro", "mossoro", "2026-12")).toEqual({
+      ...old,
+      mossoroSaturdayCompensation: true,
+    });
+    expect(scheduleCoveragePolicy(old, "mossoro", "instalacao", "2026-12")).toBe(old);
     expect(getScheduleGenerationRule("natal", "vt")?.holidayDutyCount).toBe(5);
     expect(getScheduleGenerationRule("mossoro", "mossoro")?.holidayDutyCount).toBe(1);
     expect(getScheduleGenerationRule("recife", "instalacao")?.holidayDutyCount).toBe(1);

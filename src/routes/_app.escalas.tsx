@@ -98,6 +98,7 @@ import {
 } from "@/services/schedules";
 import {
   CUSTOM_SCHEDULE_SOURCE,
+  isEstoqueSchedule,
   scheduleCustomLink,
   scheduleCustomOptions,
   scheduleCustomTabUrl,
@@ -252,6 +253,7 @@ function SchedulesPage() {
   );
   const customFront = customFronts.find((front) => front.sector === sector);
   const isCustomFront = !!customFront || selectedSummary?.source_file === CUSTOM_SCHEDULE_SOURCE;
+  const showsGenerator = !isCustomFront || isEstoqueSchedule(city, sector);
   const customLink = scheduleCustomLink(customFront, city, month);
   const activeSectorLabel = customFront?.label ?? sectorLabel(sector);
   // O mês selecionado é o destino da geração; a base vem do mês anterior.
@@ -356,6 +358,7 @@ function SchedulesPage() {
 
   function chooseCity(value: string) {
     setCity(value);
+    if (customFront && isEstoqueSchedule(value, sector)) return;
     const next = summaries.find((item) => item.city === value);
     const firstFront = scheduleFrontOptionsForCity(value)[0]?.value ?? "";
     setSector(next?.sector ?? firstFront);
@@ -592,7 +595,7 @@ function SchedulesPage() {
                   )}
                   <span>{syncingSheets ? "Atualizando..." : "Atualizar via API"}</span>
                 </Button>
-                {!isCustomFront && (
+                {showsGenerator && (
                   <Button
                     size="sm"
                     variant="outline"
@@ -819,6 +822,11 @@ function SchedulesPage() {
                   <FolderPlus className="size-4" /> Vincular aba
                 </Button>
               )}
+              {showsGenerator && canManageSchedules && generatorSourceSummary && (
+                <Button variant="outline" onClick={() => setGeneratorOpen(true)}>
+                  <Sparkles className="size-4" /> Gerar prévia 5x2
+                </Button>
+              )}
             </section>
           ) : summaries.length === 0 ? (
             <EmptySchedule
@@ -965,7 +973,7 @@ function SchedulesPage() {
           }}
         />
       )}
-      {canManageSchedules && (
+      {canManageSchedules && showsGenerator && (
         <ScheduleGeneratorDialog
           open={generatorOpen}
           onOpenChange={setGeneratorOpen}
@@ -975,6 +983,10 @@ function SchedulesPage() {
           targetMonth={month}
           userId={profile?.id ?? ""}
           isAdmin={isAdmin}
+          customSheetUrl={customLink ? scheduleCustomTabUrl(customLink) : null}
+          onCustomSheetLinked={() => {
+            void frontCatalog.refetch();
+          }}
           onPublished={async () => {
             await loadSummaries();
             setOperationalRefreshKey((x) => x + 1);

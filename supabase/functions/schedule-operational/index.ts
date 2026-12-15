@@ -1,3 +1,13 @@
+import {
+  sectorProfile,
+  sectorTemplateRequests,
+} from "../_shared/schedule-sector-template.ts";
+import {
+  adesaoTemplateRequests,
+  previousAdesaoTitle,
+  usesAdesaoTemplate,
+} from "../_shared/schedule-adesao-template.ts";
+import { matchesOperationalTitle, namedScheduleMonthTitle } from "../_shared/schedule-month-title.ts";
 import { controlMonthCreationRequests } from "../_shared/schedule-control-formulas.ts";
 import {
   reviewSchedulePublication,
@@ -6,7 +16,11 @@ import {
   type PublicationExceptionInput,
 } from "../_shared/schedule-publication-exception.ts";
 import { type AnalysisRule } from "../_shared/schedule-ai-analysis.ts";
-import { scheduleCoveragePolicy } from "../_shared/schedule-coverage-policy.ts";
+import {
+  scheduleCoveragePolicy,
+  usesFortalezaInstallationDutyCoverage,
+  usesMossoroSaturdayCompensation,
+} from "../_shared/schedule-coverage-policy.ts";
 import {
   deleteOperationalMonth,
   inspectOperationalMonth,
@@ -15,11 +29,23 @@ import {
 import {
   sourceSpreadsheet,
   officialMonthTitle,
-  officialMonthValues,
   parseOfficialMonthTab,
   loadScheduleSources,
+  loadLinkedScheduleSource,
+  validateLinkedScheduleWorkbook,
+  extractPeriod,
+  ScheduleLinkedTabError,
   googleAccessToken,
 } from "../_shared/schedule-google-source.ts";
+import {
+  ESTOQUE_FIRST_GENERATION_MONTH,
+  estoqueTabMatchesCity,
+  isEstoqueSchedule,
+  isEstoqueTabTitle,
+  scheduleCustomTabUrl,
+  type ScheduleCustomFrontLink,
+} from "../_shared/schedule-custom-front.ts";
+import { estoqueTabMatchesDraft } from "../_shared/schedule-estoque-publication.ts";
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2.111.0";
 import {
   requireScheduleManagement,
@@ -27,8 +53,10 @@ import {
 } from "../_shared/schedule-scope-access.ts";
 import {
   operationalFromDraft,
+  operationalWithTrailingWeek,
   operationalValues,
   operationalFormattedValues,
+  isOpenScheduleRosterMonth,
   parseUpdatedSheet,
   type Payload,
 } from "../_shared/schedule-operational.ts";
@@ -99,11 +127,12 @@ const tabUrl = (spreadsheetId: string, tab: string) =>
 const arrays = (value: unknown): unknown[][] =>
   Array.isArray(value) ? (value as unknown[][]) : [];
 const title = (s: string) => s.replace(/[^\p{L}\p{N} _.-]/gu, " ").slice(0, 60);
-function snapshot(draft: { payload: unknown; policy_snapshot: unknown }): Payload {
+function snapshot(draft: { payload: unknown; policy_snapshot: unknown }, trailingOnly = false): Payload {
   const p = draft.payload as Payload;
   const raw = (draft.policy_snapshot || {}) as Record<string, unknown>;
   const outside = raw["outsideAssignments"];
-  return operationalFromDraft(
+  const build = trailingOnly ? operationalWithTrailingWeek : operationalFromDraft;
+  return build(
     p,
     arrays(raw["calendarWeeks"]) as string[][],
     Array.isArray(outside) ? (outside as Record<string, string>[]) : [],
@@ -157,13 +186,14 @@ Deno.serve(async (req) => {
   if (!params || typeof params !== "object") return json(400, { error: "Requisição inválida." });
   const action = params.action;
   if (
-    !["create", "sync", "publish", "review_publish", "delete", "inspect_delete", "read"].includes(
+    !["create", "sync", "publish", "review_publish", "publish_estoque", "delete", "inspect_delete", "read"].includes(
       action || "",
     )
   )
     return json(400, { error: "Ação desconhecida." });
   if (
     (action === "publish" ||
+      action === "publish_estoque" ||
       action === "review_publish" ||
       action === "delete" ||
       action === "inspect_delete") &&
@@ -172,7 +202,7 @@ Deno.serve(async (req) => {
     return json(403, {
       error: "Apenas administrador pode aprovar/publicar ou excluir uma escala oficial.",
     });
-  if (action === "create" && !validUuid(params.draftId))
+  if ((action === "create" || action === "publish_estoque") && !validUuid(params.draftId))
     return json(400, { error: "Rascunho inválido." });
   if (
     (action === "sync" ||
@@ -209,6 +239,59 @@ Deno.serve(async (req) => {
     return json(400, { error: "Escala ou confirmação de exclusão inválida." });
 
   try {
+    if (action === "publish_estoque") {
+      const { data: draft, error } = await admin
+        .from("schedule_generation_drafts")
+        .select("id,city,sector,schedule_month,status,archived_at,updated_at,warnings,payload")
+        .eq("id", params.draftId)
+        .maybeSingle();
+      if (error) throw error;
+      if (!draft || !isEstoqueSchedule(draft.city, draft.sector))
+        return json(404, { error: "Versão do Estoque não encontrada." });
+      if (draft.status !== "draft" || draft.archived_at ||
+          draft.schedule_month.slice(0, 7) < ESTOQUE_FIRST_GENERATION_MONTH)
+        return json(409, { error: "Esta versão do Estoque não pode ser publicada. Confira o histórico." });
+      if (
+        Array.isArray(draft.warnings) &&
+        draft.warnings.some((notice: { level?: unknown } | null) => notice?.level === "blocking")
+      )
+        return json(409, { error: "Revise as pendências e salve uma nova versão antes de publicar." });
+
+      const { data: link, error: linkError } = await admin
+        .from("schedule_custom_front_links")
+        .select("city,schedule_month,spreadsheet_id,sheet_id,updated_at")
+        .eq("city", draft.city)
+        .eq("sector", draft.sector)
+        .eq("schedule_month", draft.schedule_month)
+        .maybeSingle();
+      if (linkError) throw linkError;
+      if (!link) return json(409, { error: "Crie ou vincule a aba do mês no Sheets antes de publicar." });
+      const { parsed } = await loadLinkedScheduleSource(
+        draft.city,
+        link as ScheduleCustomFrontLink,
+        draft.schedule_month.slice(0, 7),
+        await googleToken(),
+      );
+      if (!estoqueTabMatchesDraft(draft.payload as Payload, parsed))
+        return json(409, {
+          error: "A aba do Sheets não corresponde à versão selecionada. Confira as diferenças. Para trazer edições feitas diretamente na aba ao painel, use Atualizar via API.",
+        });
+      const { data: officialId, error: publishError } = await admin.rpc("schedule_estoque_publish", {
+        p_draft_id: draft.id,
+        p_actor_id: user.id,
+        p_expected_draft_at: draft.updated_at,
+        p_expected_link_at: link.updated_at,
+        p_sheet_title: parsed.title,
+      });
+      if (publishError?.code === "PGRST202")
+        return json(409, {
+          error: "Aplique 20261215130321_schedule_estoque_publish.sql no Supabase antes de aprovar. Nenhuma escala foi alterada.",
+        });
+      if (publishError)
+        return json(publishError.code === "42501" ? 403 : 409, { error: publishError.message });
+      if (!officialId) throw Error("O servidor não confirmou a publicação do Estoque.");
+      return json(200, { ok: true, published: true, officialId });
+    }
     if (action === "create") {
       const { data: draft, error: draftError } = await admin
         .from("schedule_generation_drafts")
@@ -221,37 +304,93 @@ Deno.serve(async (req) => {
       requireScheduleManagement(profile.role, draft.sector);
       if (draft.archived_at || !["draft", "approved"].includes(draft.status))
         return json(409, { error: "Rascunho rejeitado não pode virar escala operacional." });
-      const { data: existing, error: existingError } = await admin
-        .from("schedule_operational_sheets")
-        .select("id,spreadsheet_url,sheet_tab,deleted_at,deletion_requested_at")
-        .eq("draft_id", draft.id)
-        .maybeSingle();
-      if (existingError)
-        return json(503, {
-          error: "Estrutura de escalas indisponível. Confira as migrations antes de criar uma aba.",
-        });
-      if (existing?.deleted_at || existing?.deletion_requested_at)
-        return json(409, {
-          error: "Esta versão está excluída ou em exclusão. Gere e salve outra versão.",
-        });
-      if (existing) {
-        if (existing.sheet_tab === "ATUALIZADA")
+      let estoque: { model: ScheduleCustomFrontLink; label: string } | null = null;
+      if (isEstoqueSchedule(draft.city, draft.sector)) {
+        if (profile.role !== "admin")
+          return json(403, { error: "Apenas administradores ativos podem criar e vincular a aba do Estoque." });
+        const period = draft.schedule_month.slice(0, 7);
+        if (!/^20\d{2}-(0[1-9]|1[0-2])-01$/.test(draft.schedule_month) ||
+            period < ESTOQUE_FIRST_GENERATION_MONTH)
+          return json(409, { error: "Crie abas do Estoque a partir de janeiro de 2027." });
+        const getLink = (month: string) => admin.from("schedule_custom_front_links")
+          .select("city,schedule_month,spreadsheet_id,sheet_id,updated_at")
+          .eq("city", draft.city).eq("sector", draft.sector).eq("schedule_month", month)
+          .maybeSingle();
+        const target = await getLink(draft.schedule_month);
+        if (target.error)
+          return json(503, { error: "Não foi possível conferir o vínculo do mês. Nenhuma aba foi criada." });
+        if (target.data) {
+          const linked = target.data as ScheduleCustomFrontLink;
+          validateLinkedScheduleWorkbook(draft.city, linked);
+          return json(200, { ok: true, existing: true, url: scheduleCustomTabUrl(linked) });
+        }
+        const [year, m] = period.split("-").map(Number);
+        const previous = new Date(Date.UTC(year!, m! - 2, 1)).toISOString().slice(0, 10);
+        const [source, front] = await Promise.all([
+          getLink(previous),
+          admin.from("schedule_custom_fronts").select("label").eq("sector", draft.sector).maybeSingle(),
+        ]);
+        if (source.error || front.error)
+          return json(503, { error: "Não foi possível consultar o modelo do Estoque. Nenhuma aba foi criada." });
+        if (!source.data || !front.data?.label)
           return json(409, {
-            error:
-              "Esta versão usa um arquivo separado antigo. Use a aba do Sheets oficial; o registro antigo será mantido apenas como histórico.",
+            error: "Vincule a aba do Estoque do mês anterior desta cidade para usá-la como modelo.",
           });
-        return json(200, {
-          ok: true,
-          existing: true,
-          sheetId: existing.id,
-          url: existing.spreadsheet_url,
-        });
+        const model = source.data as ScheduleCustomFrontLink;
+        validateLinkedScheduleWorkbook(draft.city, model);
+        estoque = { model, label: front.data.label };
+      } else {
+        const { data: existing, error: existingError } = await admin
+          .from("schedule_operational_sheets")
+          .select("id,spreadsheet_url,sheet_tab,deleted_at,deletion_requested_at")
+          .eq("draft_id", draft.id)
+          .maybeSingle();
+        if (existingError)
+          return json(503, {
+            error: "Estrutura de escalas indisponível. Confira as migrations antes de criar uma aba.",
+          });
+        if (existing?.deleted_at || existing?.deletion_requested_at)
+          return json(409, {
+            error: "Esta versão está excluída ou em exclusão. Gere e salve outra versão.",
+          });
+        if (existing) {
+          if (existing.sheet_tab === "ATUALIZADA")
+            return json(409, {
+              error:
+                "Esta versão usa um arquivo separado antigo. Use a aba do Sheets oficial; o registro antigo será mantido apenas como histórico.",
+            });
+          return json(200, {
+            ok: true,
+            existing: true,
+            sheetId: existing.id,
+            url: existing.spreadsheet_url,
+          });
+        }
       }
-      const baseline = usesControlMaster(draft.city, draft.sector)
+      const control = usesControlMaster(draft.city, draft.sector);
+      const useTemplate = usesAdesaoTemplate(draft.city, draft.sector);
+      const baseline = control
         ? snapshot(draft)
-        : (draft.payload as Payload);
+        : useTemplate ||
+            usesMossoroSaturdayCompensation(draft.city, draft.sector) ||
+            usesFortalezaInstallationDutyCoverage(draft.city, draft.sector, draft.schedule_month)
+          ? snapshot(draft, true)
+          : (draft.payload as Payload);
+      const namedTab = namedScheduleMonthTitle(draft.city, draft.sector, draft.schedule_month);
+      if (namedTab && !estoque && !useTemplate) {
+        const { data, error } = await admin.rpc("schedule_month_display_title", {
+          p_city: draft.city, p_sector: draft.sector, p_month: draft.schedule_month,
+        });
+        if (error && error.code !== "PGRST202")
+          return json(503, { error: "Não foi possível conferir o padrão de nomes agora. Nenhuma aba foi criada." });
+        if (error || data !== namedTab)
+          return json(409, {
+            error: "Aplique 20261214180059_schedule_named_month_tabs.sql para criar a aba " + namedTab +
+              ". Nenhuma aba foi criada com o nome antigo.",
+          });
+      }
       const token = await googleToken();
-      if (usesControlMaster(draft.city, draft.sector)) {
+      if (control) {
         const spreadsheetId = Deno.env.get("GOOGLE_SHEETS_RN_CONTROL_ID");
         if (!spreadsheetId || spreadsheetId !== CONTROL_EXPECTED_MASTER_ID)
           return json(409, {
@@ -269,7 +408,8 @@ Deno.serve(async (req) => {
             error:
               "Execute a migration 20261028160000_schedule_operational_shared_workbook_tabs.sql antes de criar a aba mensal.",
           });
-        const tab = controlMonthTabName(draft.schedule_month);
+        const legacyTitle = controlMonthTabName(draft.schedule_month);
+        const tab = namedTab ?? legacyTitle;
         const meta = (await googleJson(
           "https://sheets.googleapis.com/v4/spreadsheets/" +
             spreadsheetId +
@@ -287,13 +427,18 @@ Deno.serve(async (req) => {
           }>;
         };
         const previousTitle = controlTemplateTab(draft.schedule_month);
-        const source = meta.sheets?.find((row) => row.properties.title === previousTitle);
+        const namedPrevious = draft.schedule_month.startsWith("2026-12") ? null
+          : namedScheduleMonthTitle(draft.city, draft.sector, extractPeriod(previousTitle));
+        const source = meta.sheets?.find((row) => row.properties.title === namedPrevious) ??
+          meta.sheets?.find((row) => row.properties.title === previousTitle);
         if (!source)
           return json(409, {
             error:
               "Não foi encontrada a aba anterior da competência. Crie primeiro a aba do mês anterior no arquivo Controle.",
           });
-        if (meta.sheets?.some((row) => row.properties.title === tab))
+        if (meta.sheets?.some(({ properties }) =>
+          properties.title === legacyTitle || properties.title === namedTab
+        ))
           return json(409, {
             error:
               "A aba " +
@@ -418,71 +563,165 @@ Deno.serve(async (req) => {
         });
       }
 
-      const spreadsheetId = sourceSpreadsheet(draft.city, draft.sector);
+      const spreadsheetId = estoque?.model.spreadsheet_id ?? sourceSpreadsheet(draft.city, draft.sector);
       if (!spreadsheetId)
         return json(409, { error: "Sheets oficial não configurado para esta cidade/frente." });
-      const current = await loadScheduleSources(
-        draft.city,
-        draft.sector,
-        draft.schedule_month,
-        token,
-      );
-      if (current.length)
+      if (estoque) {
+        // Confirma que o modelo vinculado continua no arquivo oficial e no período anterior.
+        await loadLinkedScheduleSource(
+          draft.city,
+          estoque.model,
+          estoque.model.schedule_month.slice(0, 7),
+          token,
+        );
+      } else if ((await loadScheduleSources(draft.city, draft.sector, draft.schedule_month, token)).length) {
         return json(409, {
           error:
             "Já existe aba oficial para este mês. Edite a escala existente; não será criada outra cópia.",
         });
-      const tab = officialMonthTitle(draft.sector, draft.schedule_month);
+      }
+      const period = draft.schedule_month.slice(0, 7);
+      const legacyTab = officialMonthTitle(draft.sector, draft.schedule_month);
+      const templateProfile = estoque
+        ? { model: estoque.model.sheet_id, dailyCoverage: "regular" as const }
+        : sectorProfile(draft.city, draft.sector);
+      if (!useTemplate && !templateProfile)
+        return json(409, { error: "Modelo do setor ainda não configurado. Nenhuma aba foi criada." });
+      const tab = namedTab ?? legacyTab;
       const meta = (await googleJson(
         "https://sheets.googleapis.com/v4/spreadsheets/" +
           spreadsheetId +
-          "?fields=sheets(properties(title))",
+          "?fields=properties(locale),sheets(properties(title,sheetId,index,hidden,gridProperties(rowCount,columnCount)),conditionalFormats(ranges),columnGroups)",
         token,
-      )) as { sheets?: Array<{ properties: { title: string } }> };
-      if (meta.sheets?.some((s) => s.properties.title === tab))
+      )) as {
+        properties?: { locale?: string };
+        sheets?: Array<{
+          conditionalFormats?: unknown[];
+          columnGroups?: Parameters<typeof sectorTemplateRequests>[0]["columnGroups"];
+          properties: {
+            title: string;
+            sheetId: number;
+            index: number;
+            hidden?: boolean;
+            gridProperties?: { columnCount?: number; rowCount?: number };
+          };
+        }>;
+      };
+      if (meta.sheets?.some(({ properties: { title } }) =>
+        title === namedTab || title === legacyTab ||
+        (estoque &&
+          isEstoqueTabTitle(title) &&
+          estoqueTabMatchesCity(title, draft.city) &&
+          extractPeriod(title) === period)
+      ))
         return json(409, {
-          error: "A aba mensal já existe. Verifique seu vínculo antes de tentar novamente.",
+          error: estoque
+            ? "Já existe uma aba do Estoque para este mês. Vincule a aba existente em Ações, sem criar outra."
+            : "A aba mensal já existe. Verifique seu vínculo antes de tentar novamente.",
         });
-      const created = (await googleJson(
-        "https://sheets.googleapis.com/v4/spreadsheets/" + spreadsheetId + ":batchUpdate",
-        token,
-        "POST",
-        {
-          requests: [
-            {
-              addSheet: {
-                properties: {
-                  title: tab,
-                  gridProperties: {
-                    rowCount: Math.max(120, baseline.people.length + 2),
-                    columnCount: Math.max(40, baseline.dates.length + 3),
-                    frozenRowCount: 2,
-                    frozenColumnCount: 3,
-                  },
-                },
+      const used = new Set((meta.sheets || []).map(item => item.properties.sheetId));
+      let gridId: number;
+      do {
+        gridId = crypto.getRandomValues(new Uint32Array(1))[0]! & 0x7fffffff;
+      } while (!gridId || used.has(gridId));
+      if (useTemplate) {
+        const tabs = (meta.sheets || []).map(({ properties }) => properties);
+        const previous = previousAdesaoTitle(draft.schedule_month);
+        const model =
+          tabs.find((item) => item.title === previous && !item.hidden) ??
+          tabs.find(
+            (item) =>
+              item.title === "Dezembro 26 Adesão-Serviço" &&
+              item.sheetId === 988180022 &&
+              !item.hidden,
+          );
+        if (!model?.gridProperties?.columnCount)
+          return json(409, {
+            error: "Aba modelo de Adesão-Serviço não localizada. Nenhuma aba foi criada.",
+          });
+        const template = (await googleJson(
+          tabUrl(spreadsheetId, model.title) + encodeURIComponent("!2:2"),
+          token,
+        )) as {
+          values?: unknown[][];
+        };
+        // Google applies this entire batch atomically, including duplication and new cells.
+        await googleJson(
+          "https://sheets.googleapis.com/v4/spreadsheets/" + spreadsheetId + ":batchUpdate",
+          token,
+          "POST",
+          {
+            requests: adesaoTemplateRequests(
+              {
+                sheetId: model.sheetId,
+                index: model.index,
+                columns: model.gridProperties.columnCount,
+                header: template.values?.[0] || [],
               },
-            },
-          ],
-        },
-      )) as { replies?: Array<{ addSheet?: { properties?: { sheetId?: number } } }> };
-      const gridId = created.replies?.[0]?.addSheet?.properties?.sheetId;
-      if (typeof gridId !== "number")
-        throw Error("Não foi possível confirmar a nova aba. Verifique o Sheets antes de repetir.");
-      await googleJson(
-        "https://sheets.googleapis.com/v4/spreadsheets/" + spreadsheetId + "/values:batchUpdate",
-        token,
-        "POST",
-        {
-          valueInputOption: "RAW",
-          data: [
-            {
-              range: "'" + tab.replace(/'/g, "''") + "'!A1",
-              values: officialMonthValues(baseline, draft.schedule_month),
-            },
-          ],
-        },
-      );
+              gridId,
+              draft.schedule_month,
+              baseline,
+              meta.properties?.locale,
+            ),
+          },
+        );
+      } else if (templateProfile) {
+        const source = meta.sheets?.find((item) =>
+          item.properties.sheetId === templateProfile.model && !item.properties.hidden,
+        );
+        const grid = source?.properties.gridProperties;
+        if (!source || !grid?.columnCount || !grid.rowCount)
+          return json(409, { error: "Aba modelo do setor não localizada. Nenhuma aba foi criada." });
+        const template = (await googleJson(
+          tabUrl(spreadsheetId, source.properties.title) + encodeURIComponent("!2:2"),
+          token,
+        )) as { values?: unknown[][] };
+        const policy = draft.policy_snapshot as { rule?: { additionalHolidays?: unknown } } | null;
+        const requests = sectorTemplateRequests(
+          {
+            sheetId: source.properties.sheetId,
+            index: source.properties.index,
+            rows: grid.rowCount,
+            columns: grid.columnCount,
+            header: template.values?.[0] || [],
+            conditionalRules: source.conditionalFormats?.length ?? 0,
+            columnGroups: source.columnGroups,
+          },
+          templateProfile,
+          gridId,
+          draft.schedule_month,
+          tab,
+          baseline,
+          meta.properties?.locale,
+          policy?.rule?.additionalHolidays,
+        );
+        await googleJson(
+          "https://sheets.googleapis.com/v4/spreadsheets/" + spreadsheetId + ":batchUpdate",
+          token,
+          "POST",
+          { requests },
+        );
+      }
       const url = "https://docs.google.com/spreadsheets/d/" + spreadsheetId + "/edit#gid=" + gridId;
+      if (estoque) {
+        // NULL permite inserir, nunca substituir um vínculo criado durante o batch do Sheets.
+        const { error } = await admin.rpc("schedule_link_custom_front", {
+          p_actor: user.id,
+          p_sector: draft.sector,
+          p_label: estoque.label,
+          p_city: draft.city,
+          p_month: draft.schedule_month,
+          p_spreadsheet_id: spreadsheetId,
+          p_sheet_id: gridId,
+          p_expected_updated_at: null,
+        });
+        if (error)
+          return json(error.code === "40001" || error.code === "23505" ? 409 : 502, {
+            error: "A aba " + tab + " foi criada, mas o vínculo não foi concluído. Confira a aba em Ações sem criar outra.",
+            url,
+          });
+        return json(200, { ok: true, existing: false, url, tab, gridId });
+      }
       const { data: saved, error: saveError } = await admin
         .from("schedule_operational_sheets")
         .insert({
@@ -508,7 +747,9 @@ Deno.serve(async (req) => {
             (saveError?.message || "sem ID"),
           url,
         });
-      return json(200, { ok: true, existing: false, sheetId: saved.id, url, tab });
+      return json(200, {
+        ok: true, existing: false, sheetId: saved.id, url, tab,
+      });
     }
     const { data: sheet, error: lookupError } = await admin
       .from("schedule_operational_sheets")
@@ -519,8 +760,22 @@ Deno.serve(async (req) => {
     requireScheduleManagement(profile.role, sheet.sector);
 
     const controlMaster = usesControlMaster(sheet.city, sheet.sector);
+    const legacyTitle = controlMaster
+      ? controlMonthTabName(sheet.schedule_month)
+      : officialMonthTitle(sheet.sector, sheet.schedule_month);
+    const managedTitle = matchesOperationalTitle(
+      sheet.city, sheet.sector, sheet.schedule_month, sheet.sheet_tab, legacyTitle,
+    );
+    const expectedWorkbook = controlMaster ? CONTROL_EXPECTED_MASTER_ID : sourceSpreadsheet(sheet.city, sheet.sector);
+    const linkedOfficial = managedTitle && !!expectedWorkbook && sheet.spreadsheet_id === expectedWorkbook;
+    const openRosterMonth = isOpenScheduleRosterMonth(sheet.schedule_month);
     const rosterOptions = {
       removedRosterNames: sheet.removed_roster_names as string[] | undefined,
+      allowRosterChanges: action === "sync" && linkedOfficial && openRosterMonth,
+      rosterBlockedReason: action !== "sync" ? undefined
+        : !linkedOfficial ? "A alteração da equipe exige a aba mensal oficial vinculada."
+        : !openRosterMonth ? "A equipe de uma competência encerrada não é alterada. Escolha o mês atual ou um futuro."
+        : undefined,
     };
     if (action === "delete" || action === "inspect_delete") {
       const token = await googleToken();
@@ -532,22 +787,21 @@ Deno.serve(async (req) => {
         expectedSpreadsheet: controlMaster
           ? CONTROL_EXPECTED_MASTER_ID
           : sourceSpreadsheet(sheet.city, sheet.sector),
-        expectedTab: controlMaster
-          ? controlMonthTabName(sheet.schedule_month)
-          : officialMonthTitle(sheet.sector, sheet.schedule_month),
+        expectedTab: managedTitle ? sheet.sheet_tab : legacyTitle,
         rpc: async (name: string, args: Record<string, unknown>) => await admin.rpc(name, args),
         google: (url: string, method?: string, body?: unknown) =>
           googleJson(url, token, method, body),
         confirmedGridId: params.confirmedGridId,
         expectedUpdatedAt: params.expectedUpdatedAt,
         validateSnapshot: (values: unknown[][]) => {
-          (controlMaster ? readControlMonthSource : parseOfficialMonthTab)(
+          const baseline = [
             values,
             sheet.planned_payload as Payload,
             sheet.current_payload as Payload,
             sheet.schedule_month,
-            rosterOptions,
-          );
+          ] as const;
+          if (controlMaster) readControlMonthSource(...baseline, rosterOptions);
+          else parseOfficialMonthTab(...baseline, sheet, rosterOptions);
         },
       };
       if (action === "inspect_delete")
@@ -562,12 +816,7 @@ Deno.serve(async (req) => {
       });
 
     if (
-      (action === "publish" || action === "review_publish") &&
-      (controlMaster
-        ? sheet.spreadsheet_id !== CONTROL_EXPECTED_MASTER_ID ||
-          sheet.sheet_tab !== controlMonthTabName(sheet.schedule_month)
-        : sheet.spreadsheet_id !== sourceSpreadsheet(sheet.city, sheet.sector) ||
-          sheet.sheet_tab !== officialMonthTitle(sheet.sector, sheet.schedule_month))
+      (action === "publish" || action === "review_publish") && !linkedOfficial
     )
       return json(409, {
         error: "Vincule a versão à aba mensal do Sheets oficial antes de aprovar.",
@@ -607,7 +856,14 @@ Deno.serve(async (req) => {
           error: "A versão salva possui pendências. Revise e salve uma nova versão.",
         });
       publicationDraft = selected;
-      publicationBaseline = controlMaster ? snapshot(selected) : (selected.payload as Payload);
+      const hasTrailingWeek =
+        (usesAdesaoTemplate(sheet.city, sheet.sector) ||
+          usesMossoroSaturdayCompensation(sheet.city, sheet.sector) ||
+          usesFortalezaInstallationDutyCoverage(sheet.city, sheet.sector, sheet.schedule_month)) &&
+        publicationBaseline.dates.some((day) => day.slice(0, 7) > sheet.schedule_month.slice(0, 7));
+      publicationBaseline = controlMaster ? snapshot(selected)
+        : hasTrailingWeek ? snapshot(selected, true)
+        : (selected.payload as Payload);
     }
     const token = await googleToken();
     const sharedTab = sheet.sheet_tab && sheet.sheet_tab !== "ATUALIZADA";
@@ -618,13 +874,14 @@ Deno.serve(async (req) => {
     )) as { values?: unknown[][] };
     let result;
     try {
-      result =
-        sharedTab && !controlMaster
+      result = sharedTab && !controlMaster
           ? parseOfficialMonthTab(
               arrays(response.values),
               publicationBaseline,
               sheet.current_payload as Payload,
               sheet.schedule_month,
+              sheet,
+              rosterOptions,
             )
           : sharedTab
             ? (action === "read" ? readControlMonthSource : parseControlMonthTab)(
@@ -632,13 +889,7 @@ Deno.serve(async (req) => {
                 publicationBaseline,
                 sheet.current_payload as Payload,
                 sheet.schedule_month,
-                {
-                  ...rosterOptions,
-                  allowFutureRemoval:
-                    action === "sync" &&
-                    sheet.spreadsheet_id === CONTROL_EXPECTED_MASTER_ID &&
-                    sheet.sheet_tab === controlMonthTabName(sheet.schedule_month),
-                },
+                rosterOptions,
               )
             : parseUpdatedSheet(
                 arrays(response.values),
@@ -716,15 +967,6 @@ Deno.serve(async (req) => {
         : [];
     const changeCount =
       result.changes.length + functionChangeCount + addedPeopleCount + removedNames.length;
-    if (addedPeopleCount && !removedNames.length) {
-      const ready = await admin.rpc("schedule_operational_roster_sync_ready");
-      if (ready.error || ready.data !== true)
-        return json(409, {
-          code: "ROSTER_SYNC_MIGRATION_REQUIRED",
-          error:
-            "Há novos colaboradores no Sheets. Aplique a migration 20261030191159_schedule_control_roster_sync.sql antes de importar as inclusões com auditoria. Nenhum dado foi alterado.",
-        });
-    }
     if (functionChangeCount) {
       const ready = await admin.rpc("schedule_operational_metadata_audit_ready");
       if (ready.error || ready.data !== true)
@@ -781,9 +1023,10 @@ Deno.serve(async (req) => {
       });
     }
     // Even without changed cells, validate the official link and record the check.
+    const teamChanged = addedPeopleCount > 0 || removedNames.length > 0;
     const { error: applyError } = await admin.rpc(
-      removedNames.length
-        ? "schedule_operational_apply_roster_sync"
+      teamChanged
+        ? "schedule_operational_sync_month_roster"
         : "schedule_operational_apply_sync",
       {
         p_sheet_id: sheet.id,
@@ -791,14 +1034,14 @@ Deno.serve(async (req) => {
         p_actor_id: user.id,
         p_payload: result.payload,
         p_changes: result.changes,
-        ...(removedNames.length ? { p_removed_names: removedNames } : {}),
+        ...(teamChanged ? { p_removed_names: removedNames, p_allow_roster_changes: true } : {}),
       },
     );
-    if (removedNames.length && applyError?.code === "PGRST202")
+    if (teamChanged && applyError?.code === "PGRST202")
       return json(409, {
-        code: "FUTURE_ROSTER_MIGRATION_REQUIRED",
+        code: "ROSTER_SYNC_MIGRATION_REQUIRED",
         error:
-          "Há saídas nesta escala futura. Instale a migration 20261124143651_schedule_controle_equipe_competencia_futura.sql antes de atualizar. Nenhum dado foi alterado.",
+          "Há entradas ou saídas na aba. Aplique 20261215195557_schedule_roster_all_monthly_fronts.sql antes de atualizar. Nenhum dado foi alterado.",
       });
     if (applyError)
       return json(applyError.code === "42501" ? 403 : 409, { error: applyError.message });
@@ -814,6 +1057,7 @@ Deno.serve(async (req) => {
       auditLogged: changeCount > 0,
     });
   } catch (error) {
+    if (error instanceof ScheduleLinkedTabError) return json(409, { error: error.message });
     if (error instanceof InvalidPublicationException) return json(400, { error: error.message });
     if (error instanceof ScheduleScopeForbidden) return json(403, { error: error.message });
     if (error instanceof ScheduleDeletionError)

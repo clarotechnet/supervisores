@@ -142,6 +142,25 @@ Deno.test("unsaved preview is analyzed without database or Sheets writes", async
     "saved draft required",
   );
 });
+Deno.test("Fortaleza Instalação reviews the last Sunday as 6 and reports an assigned login label", async () => {
+  const preview = input();
+  preview.city = "fortaleza";
+  preview.sector = "instalacao";
+  preview.rule = { sundayDutyCount: 2, holidayDutyCount: 2 };
+  const lastWeek = ["2027-02-28", ...Array.from({ length: 6 }, (_, i) => `2027-03-0${i + 1}`)];
+  const people = preview.current.people.map((p, i) => ({
+    ...p,
+    login: i === 0 ? "Z12345" : "SUP.VT",
+    assignments: Object.fromEntries(lastWeek.map((d, index) => [d, [1, 3].includes(index) ? "Folga" : "M. 1"])),
+  }));
+  preview.planned = preview.current = { dates: lastWeek, codes: preview.current.codes, people };
+  const result = await run({ preview });
+  assert(result.response.status === 200, "preview rejected");
+  const issues = result.data.analysis.issues as { id: string; detail: string; affected: string[] }[];
+  assert(issues.some((i) => i.id === "coverage:2027-02-28" && i.detail.includes("6")), "last Sunday quota ignored");
+  assert(issues.some((i) => i.id === "role:2027-02-28:login" && i.affected.length === 1 && i.affected[0] === people[1]!.name), "non-login label not rejected");
+  assert(mock.mutationCalls.length === 0 && mock.rpcCalls.length === 0, "analysis wrote data");
+});
 Deno.test(
   "saved operational AI analysis respects inherited dates from the approved revision snapshot",
   async () => {

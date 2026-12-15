@@ -76,6 +76,7 @@ const migrations = [
   "20261030164120_schedule_confirmed_tab_deletion.sql",
   "20261030191159_schedule_control_roster_sync.sql",
   "20261124143651_schedule_controle_equipe_competencia_futura.sql",
+  "20261214180059_schedule_named_month_tabs.sql",
 ]
   .map((file) => fs.readFileSync("supabase/migrations/" + file, "utf8"))
   .join("\n");
@@ -95,7 +96,15 @@ const sql =
   "\n" +
   fs.readFileSync("tests/schedule-control-roster.sql", "utf8") +
   "\n" +
-  fs.readFileSync("tests/schedule-control-future-roster.sql", "utf8");
+  fs.readFileSync("tests/schedule-control-future-roster.sql", "utf8") +
+  "\n" +
+  fs.readFileSync("tests/schedule-named-month-tabs.sql", "utf8") +
+  "\n" +
+  fs.readFileSync("supabase/migrations/20261214152504_schedule_adesao_roster_additions.sql", "utf8") +
+  "\n" +
+  fs.readFileSync("supabase/migrations/20261215195557_schedule_roster_all_monthly_fronts.sql", "utf8") +
+  "\n" +
+  fs.readFileSync("tests/schedule-roster-all-monthly-fronts.sql", "utf8");
 if (pglite) {
   const { PGlite } = createRequire(path.join(pglite, "package.json"))("@electric-sql/pglite");
   const db = new PGlite();

@@ -7,8 +7,9 @@ import {
   scheduleCustomTabUrl,
   scheduleTabFromUrl,
 } from "../src/lib/schedule-custom-front";
-import { SCHEDULE_SECTOR_OPTIONS } from "../src/lib/types";
+import { SCHEDULE_CITY_OPTIONS, SCHEDULE_SECTOR_OPTIONS } from "../src/lib/types";
 import {
+  identifyFront,
   mergeSheets,
   parseLinkedScheduleSheet,
   validateLinkedScheduleWorkbook,
@@ -67,10 +68,21 @@ describe("Frentes cadastradas nas Escalas", () => {
     expect(scheduleCustomOptions([item], "natal")).toEqual([
       { value: "estoque", label: "Estoque" },
     ]);
-    expect(scheduleCustomOptions([item], "fortaleza")).toEqual([]);
+    for (const { value: city } of SCHEDULE_CITY_OPTIONS) {
+      expect(scheduleCustomOptions([item], city)).toEqual([{ value: "estoque", label: "Estoque" }]);
+    }
+    expect(
+      scheduleCustomOptions([{ ...item, sector: "apoio", label: "Apoio" }], "fortaleza"),
+    ).toEqual([]);
     expect(scheduleCustomLink(item, "natal", month)).toEqual(link);
     expect(scheduleCustomLink(item, "natal", "2027-01-01")).toBeUndefined();
     expect(scheduleCustomLink(item, "recife", month)).toBeUndefined();
+  });
+
+  it("não mistura o Estoque com a frente operacional de Mossoró", () => {
+    expect(identifyFront("Janeiro 27 Estoque Mossoró")).toBe("");
+    expect(identifyFront("Janeiro 27 Mossoró")).toBe("Mossoró");
+    expect(identifyFront("Janeiro 27 Estoque Mossoró VT")).toBe("VT");
   });
 
   it("valida a planilha regional e não redireciona o token do Google para outra fonte", () => {

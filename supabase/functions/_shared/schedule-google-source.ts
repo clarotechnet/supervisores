@@ -1,5 +1,10 @@
-import { parseUpdatedSheet, type Payload } from "./schedule-operational.ts";
-import type { ScheduleCustomTab } from "./schedule-custom-front.ts";
+import { employeeKey, parseUpdatedSheet, type Payload, type Person } from "./schedule-operational.ts";
+import {
+  estoqueTabMatchesCity,
+  isEstoqueTabTitle,
+  type ScheduleCustomTab,
+} from "./schedule-custom-front.ts";
+import { FRONT_LABELS } from "./schedule-month-title.ts";
 import {
   fixedRestColumn,
   readFixedRest,
@@ -16,6 +21,7 @@ type SourceConfig = {
 
 type ParsedSheet = {
   title: string;
+  auxiliaryIsDutyCount?: boolean;
   people: Array<{
     name: string;
     login?: string;
@@ -25,20 +31,6 @@ type ParsedSheet = {
   }>;
   dates: string[];
   codes: string[];
-};
-
-const FRONT_LABELS: Record<string, string> = {
-  "adesao-servico": "Adesão-Serviço",
-  mdu: "MDU",
-  vt: "VT",
-  construcao: "Construção",
-  mossoro: "Mossoró",
-  desconexao: "Desconexão",
-  "controle-operacional": "Controle",
-  controle: "Controle",
-  instalacao: "Instalação",
-  manutencao: "Manutenção",
-  supervisao: "Supervisão",
 };
 
 const CITY_FRONTS: Record<string, string[]> = {
@@ -89,7 +81,8 @@ function identifyFront(sheetName: string): string {
   const name = normalized(sheetName);
   if (name.includes("ADESAO")) return "Adesão-Serviço";
   if (name.includes("CONSTRUCAO")) return "Construção";
-  if (name.includes("MOSSORO")) return "Mossoró";
+  // Na aba "Janeiro 27 Estoque Mossoró", Mossoró é a cidade, não a frente operacional.
+  if (name.includes("MOSSORO") && !isEstoqueTabTitle(name)) return "Mossoró";
   if (name.includes("DESCONEXAO")) return "Desconexão";
   if (name.includes("CONTROLE")) return "Controle";
   if (name.includes("INSTALACAO")) return "Instalação";
@@ -248,8 +241,19 @@ function sourceDateColumns(
   const seenDates = new Set<string>();
   const dateColumns: Array<{ column: number; date: string }> = [];
   const headings = rows[headerRow] ?? [];
+  // A extensão de mês pode exibir dd/mm na linha dos dias (=AI1).
+  // Em UNFORMATTED_VALUE é um serial, não o número do dia. Só aceite quando
+  // a linha de cima confirma a mesma data (não confundir totais com dias).
+  const nativeHeading = (column: number) => {
+    const value = headings[column];
+    if (typeof value !== "number" || !Number.isInteger(value)) return null;
+    const date = serialToIso(value);
+    return date && date === parseDateValue(dateRow[column]) ? date : null;
+  };
   const first = headings.findIndex(
-    (value, column) => column >= firstDateColumn && /^\d{1,2}(?:[/.-]\d{1,2})?$/.test(text(value)),
+    (value, column) =>
+      column >= firstDateColumn &&
+      (/^\d{1,2}(?:[/.-]\d{1,2})?$/.test(text(value)) || nativeHeading(column) !== null),
   );
   if (first < 0) return [];
   // Weekly PE tabs start on 29/11 and numeric 1/2 repeat after 31/12.
@@ -264,10 +268,11 @@ function sourceDateColumns(
   for (let column = first; column < headings.length; column += 1) {
     const label = text(headings[column]);
     const compact = label.match(/^(\d{1,2})[/.-](\d{1,2})$/);
-    if (!compact && !/^\d{1,2}$/.test(label)) break;
-    const day = Number(compact?.[1] ?? label);
+    const native = nativeHeading(column);
+    if (!native && !compact && !/^\d{1,2}$/.test(label)) break;
+    const day = Number(native?.slice(-2) ?? compact?.[1] ?? label);
     if (day < 1 || day > 31) throw Error("Dia inválido no cabeçalho da escala.");
-    let iso = parseDateValue(dateRow[column]);
+    let iso = native ?? parseDateValue(dateRow[column]);
     if (!iso) {
       if (compact) {
         const numberedMonth = Number(compact[2]);
@@ -299,6 +304,7 @@ export function parseSheet(
   rows: unknown[][],
   title: string,
   expectedPeriod: string,
+  officialRoster?: ReadonlySet<string>,
 ): ParsedSheet | null {
   if (rows.length < 3) return null;
 
@@ -339,6 +345,7 @@ export function parseSheet(
   const lastDateColumn = Math.max(...dateColumns.map((item) => item.column));
   let endRow = rows.length;
   let started = false;
+  let hasFooter = false;
 
   for (let rowIndex = headerRow + 1; rowIndex < rows.length; rowIndex += 1) {
     const row = rows[rowIndex] ?? [];
@@ -346,11 +353,21 @@ export function parseSheet(
     const name = normalized(row[nameColumn]);
     const dateSlice = row.slice(firstDateColumn, lastDateColumn + 1);
     const empty = !first && !name && dateSlice.every((value) => text(value) === "");
-    if (name === "VALIDACAO" || first === "TURNO" || first === "TOTAL" || (started && empty)) {
+    hasFooter = name === "VALIDACAO" || first === "TURNO" || first === "TOTAL";
+    if (hasFooter || (!officialRoster && started && empty)) {
       endRow = rowIndex;
       break;
     }
     if (name) started = true;
+  }
+  if (officialRoster && hasFooter) {
+    const rowBelow = rows.slice(endRow + 1).findIndex((row) =>
+      !!text(row[nameColumn]) && dateColumns.some(({ column }) =>
+        /^(?:[MT]\.?\s*\d|F(?:OLGA|ALTA|ERIAS)?|AT|BH|PLANTAO|AFASTAMENTO)$/.test(normalized(row[column])),
+      ),
+    );
+    if (rowBelow >= 0)
+      throw Error("Há um colaborador na linha " + (endRow + rowBelow + 2) + " abaixo da validação. Coloque a linha da pessoa acima do rodapé e atualize novamente.");
   }
 
   const people: ParsedSheet["people"] = [];
@@ -358,22 +375,32 @@ export function parseSheet(
   for (let rowIndex = headerRow + 1; rowIndex < endRow; rowIndex += 1) {
     const row = rows[rowIndex] ?? [];
     const name = text(row[nameColumn]);
-    if (!name || normalized(name) === "VALIDACAO") continue;
-
+    const login = loginColumn >= 0 ? text(row[loginColumn]) || undefined : undefined;
+    const jobTitle = auxColumn >= 0 ? text(row[auxColumn]) : "";
     const assignments: Record<string, string> = {};
     for (const item of dateColumns) {
       const code = text(row[item.column]);
       if (!code) continue;
       assignments[item.date] = code;
-      codes.add(code);
     }
-    if (Object.keys(assignments).length === 0) continue;
+    const hasShifts = Object.keys(assignments).length > 0;
+    if (!name) {
+      if (officialRoster && (login || hasShifts))
+        throw Error("A linha " + (rowIndex + 1) + " tem login ou turnos sem o nome do colaborador.");
+      continue;
+    }
+    // Uma linha da equipe não vira uma saída por ter todos os códigos em branco.
+    // Nos modelos antigos sem rodapé, nomes soltos na legenda não viram entradas.
+    if (!hasShifts && (
+      !officialRoster || (!hasFooter && !login && !jobTitle && !officialRoster.has(employeeKey({ name })))
+    )) continue;
+    for (const code of Object.values(assignments)) codes.add(code);
 
     people.push({
       name,
-      login: loginColumn >= 0 ? text(row[loginColumn]) || undefined : undefined,
+      login,
       ...readFixedRest(row, fixedColumn),
-      jobTitle: auxColumn >= 0 ? text(row[auxColumn]) : "",
+      jobTitle,
       assignments,
     });
   }
@@ -381,6 +408,7 @@ export function parseSheet(
 
   return {
     title,
+    ...(header[auxColumn] === "PLANTOES" ? { auxiliaryIsDutyCount: true } : {}),
     people,
     dates: dateColumns.map((item) => item.date),
     codes: [...codes],
@@ -530,6 +558,9 @@ export async function loadLinkedScheduleSource(
     );
   }
   const title = sheet.title;
+  if (isEstoqueTabTitle(title) && !estoqueTabMatchesCity(title, city)) {
+    throw new ScheduleLinkedTabError("Esta aba do Estoque pertence a outra cidade.");
+  }
   const recognizedFront = identifyFront(title);
   if (
     recognizedFront &&
@@ -659,42 +690,88 @@ export function officialMonthValues(payload: Payload, month: string): string[][]
     ]),
   ];
 }
+type OfficialRosterOptions = {
+  removedRosterNames?: readonly string[];
+  allowRosterChanges?: boolean;
+  rosterBlockedReason?: string;
+};
+
 export function parseOfficialMonthTab(
   rows: unknown[][],
   planned: Payload,
   previous: Payload,
   month: string,
+  scope?: { city: string; sector: string },
+  options: OfficialRosterOptions = {},
 ) {
-  const parsed = parseSheet(rows, "Oficial", month.slice(0, 7));
-  if (
-    !parsed ||
-    parsed.people.length !== planned.people.length ||
-    JSON.stringify(parsed.dates) !== JSON.stringify(planned.dates)
-  )
-    throw Error("Pessoas ou datas da aba oficial alteradas. Revise a estrutura.");
-  const byName = new Map(parsed.people.map((p) => [normalized(p.name), p]));
-  const converted = planned.people.map((p) => {
-    const actual = byName.get(normalized(p.name));
-    if (!actual) throw Error("Colaborador ausente da aba oficial: " + p.name);
+  const original = new Map(planned.people.map((p) => [employeeKey(p), p]));
+  const current = new Map(previous.people.map((p) => [employeeKey(p), p]));
+  const inactive = new Set((options.removedRosterNames || []).map((name) => employeeKey({ name })));
+  const expected = new Map([...original].filter(([key]) => !inactive.has(key) || current.has(key)));
+  for (const [key, p] of current)
+    if (!expected.has(key)) expected.set(key, { ...p, assignments: {} });
+  const parsed = parseSheet(rows, "Oficial", month.slice(0, 7), new Set(expected.keys()));
+  if (!parsed || JSON.stringify(parsed.dates) !== JSON.stringify(planned.dates))
+    throw Error("Equipe vazia ou datas da aba oficial alteradas. Revise a estrutura.");
+  const incoming = new Map(parsed.people.map((p) => [employeeKey(p), p]));
+  if (incoming.size !== parsed.people.length || incoming.size > 500)
+    throw Error("Há nomes repetidos ou colaboradores demais na aba oficial.");
+  const removedPeople = [...expected].flatMap(([key, person]) =>
+    incoming.has(key) ? [] : [current.get(key) ?? person],
+  );
+  const newPeople = [...incoming].filter(([key]) => !current.has(key));
+  if ((removedPeople.length || newPeople.length) && !options.allowRosterChanges) {
+    const action = options.rosterBlockedReason || "Use Atualizar via API antes de editar ou publicar.";
+    if (removedPeople.length)
+      throw Error("Colaborador ausente da aba oficial: " + removedPeople[0]!.name + ". " + action);
+    throw Error("Há novos colaboradores na aba oficial. " + action);
+  }
+  // Nas abas de VT de Natal, "Plantões" usa a coluna auxiliar mas não é a
+  // função da pessoa. Preserve a identificação salva e audite só os dias.
+  const ignoreDutyCount =
+    scope?.city === "natal" && scope.sector === "vt" && parsed.auxiliaryIsDutyCount;
+  const safeText = (value: string, max: number) =>
+    value.length <= max && !/[<>\p{Cc}]/u.test(value) && !value.startsWith("=");
+  const sharedLogin = scope?.city === "natal" && scope.sector === "adesao-servico";
+  const loginKey = (p: Person) => {
+    const login = normalized(p.login).replace(/[.\s-]/g, "");
+    return ["FORATOA", "SEMLOGIN", "SUP", "SUPVT", "SUPERVISOR"].includes(login) ? "" : login;
+  };
+  const previousPeople = new Map(current);
+  for (const [key, incomingPerson] of newPeople) {
+    if (!safeText(incomingPerson.name, 160) || !safeText(incomingPerson.login || "", 100) ||
+        !safeText(incomingPerson.jobTitle, 160))
+      throw Error("Identificação inválida na nova linha: " + incomingPerson.name);
+    const login = loginKey(incomingPerson);
+    if (!sharedLogin && login && [...current, ...incoming].some(
+      ([other, person]) => other !== key && loginKey(person) === login,
+    )) throw Error("O login de " + incomingPerson.name + " pertence a outra pessoa. Confira Nome e Login antes de atualizar.");
+    const baseline = { ...incomingPerson, jobTitle: ignoreDutyCount ? "" : incomingPerson.jobTitle, assignments: {} };
+    expected.set(key, original.get(key) ?? baseline);
+    previousPeople.set(key, baseline);
+  }
+  const people = [...expected].filter(([key]) => incoming.has(key)).map(([, person]) => person);
+  const converted = people.map((p) => {
+    const actual = incoming.get(employeeKey(p))!;
     return [
       actual.name,
       actual.login || "",
-      actual.jobTitle,
+      ignoreDutyCount ? p.jobTitle : actual.jobTitle,
       ...planned.dates.map((day) => actual.assignments[day] || ""),
     ];
   });
   const result = parseUpdatedSheet(
     [["COLABORADOR", "LOGIN", "FUNÇÃO", ...planned.dates], ...converted],
-    planned,
-    previous,
+    { ...planned, people },
+    { ...previous, people: [...previousPeople.values()] },
   );
   result.payload.people = result.payload.people.map((person) => ({
     ...person,
-    ...(byName.get(normalized(person.name))?.fixedRest !== undefined
-      ? { fixedRest: byName.get(normalized(person.name))!.fixedRest }
+    ...(incoming.get(employeeKey(person))?.fixedRest !== undefined
+      ? { fixedRest: incoming.get(employeeKey(person))!.fixedRest }
       : {}),
   }));
-  return result;
+  return { ...result, addedPeople: newPeople.map(([, person]) => person.name), removedPeople };
 }
 export function sourceSpreadsheet(city: string, sector: string) {
   if (!CITY_FRONTS[city]?.includes(sector)) return undefined;
