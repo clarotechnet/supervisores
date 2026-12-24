@@ -74,6 +74,8 @@ export function compactScheduleCode(code: string): string {
   return code.trim().replace(/^t\.?\s*(\d+)$/i, "T$1");
 }
 
+export const SCHEDULE_FIRST_SHIFT_CODES = "T1 = M. 1";
+
 export const SCHEDULE_KIND_STYLE = {
   work: "border-primary/30 bg-primary/10 text-primary",
   off: "border-slate-700 bg-slate-700 text-white shadow-sm dark:border-slate-200 dark:bg-slate-200 dark:text-slate-950",

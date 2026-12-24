@@ -8,6 +8,7 @@ import { scheduleCodeKind } from "@/lib/schedule-import";
 import {
   compactScheduleCode,
   scheduleMonthDates,
+  SCHEDULE_FIRST_SHIFT_CODES,
   SCHEDULE_KIND_STYLE,
   SCHEDULE_T2_STYLE,
 } from "@/lib/schedule-view";
@@ -337,7 +338,7 @@ export function ScheduleComparisonTable({
       <div className="schedule-map-legend">
         <span>
           <i className="bg-primary" />
-          Trabalho / turno
+          Trabalho / turno ({SCHEDULE_FIRST_SHIFT_CODES})
         </span>
         <span>
           <i className="bg-slate-700 dark:bg-slate-200" />

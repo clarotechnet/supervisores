@@ -1,5 +1,10 @@
 import type { ScheduleDateNote, SchedulePerson } from "./types";
-import { compactScheduleCode, scheduleDayTotals, scheduleMonthDates } from "./schedule-view";
+import {
+  compactScheduleCode,
+  scheduleDayTotals,
+  scheduleMonthDates,
+  SCHEDULE_FIRST_SHIFT_CODES,
+} from "./schedule-view";
 import { scheduleCodeKind } from "./schedule-import";
 
 export const SCHEDULE_IMAGE_WIDTH = 1920;
@@ -310,7 +315,7 @@ function drawPage(input: ScheduleImageInput, page: number, pageCount: number): H
     text(value, legendX, legendY, 16, color, weight);
     legendX += ctx.measureText(value).width + 30;
   };
-  legendPart("T1 · Turno 1", colors.red, 700);
+  legendPart(`${SCHEDULE_FIRST_SHIFT_CODES} · Turno 1`, colors.red, 700);
   legendPart("T2 · Turno 2", colors.t2, 700);
   legendPart("F · Folga", colors.off, 800);
   legendPart("Fé · Férias", colors.amber, 700);
