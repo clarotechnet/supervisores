@@ -7,6 +7,7 @@ import {
   scheduleDayTotals,
   scheduleDutyDate,
   scheduleMonthDates,
+  SCHEDULE_FIRST_SHIFT_CODES,
 } from "./schedule-view";
 import { scheduleCodeKind } from "./schedule-import";
 
@@ -389,7 +390,7 @@ export async function createSchedulePdf(input: SchedulePdfInput, fonts: Schedule
     let legendX = MARGIN,
       legendTop = y + 12;
     for (const [label, kind] of [
-      ["T1 - Turno 1", "work"],
+      [`${SCHEDULE_FIRST_SHIFT_CODES} - Turno 1`, "work"],
       ["T2 - Turno 2", "t2"],
       ["F - Folga", "off"],
       ["Fé - Férias", "vacation"],
